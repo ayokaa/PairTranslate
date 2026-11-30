@@ -6,27 +6,20 @@ import {
 } from "~/entrypoints/content/components/Popup";
 import { createKeyboardShortcut } from "~/hooks/keyboard-shortcut";
 import { useSettings } from "~/hooks/settings";
-import { makeDomainMatcher } from "~/utils/domain-matcher";
 import { t } from "~/utils/i18n";
 import { getPageContext } from "~/utils/page-context";
 import { loadPageState, savePageState } from "~/utils/page-state";
 import { createLogger } from "~/utils/rpc/logger";
 import { extractPageContent } from "~/utils/summary/extract";
+import { isSummaryDisabled, type SummaryInput } from "~/utils/summary/frame";
 import {
 	adaptGeometryToViewport,
 	loadPopupGeometry,
 	type PopupGeometry,
 	savePopupGeometry,
 } from "~/utils/summary/popup-storage";
-import type { PageContext } from "~/utils/types";
+import { requestEmbeddedSummary } from "../embedded-summary";
 import SummaryPanel from "./SummaryPanel";
-
-/** Page input a summary popup was created from. */
-type SummaryInput = {
-	content: string;
-	truncated: boolean;
-	pageContext: PageContext;
-};
 
 const logger = createLogger(import.meta.env.DEV ? "debug" : "error", "Summary");
 
@@ -52,6 +45,7 @@ export default () => {
 	let latestGeometry: PopupGeometry | null = null;
 	let savedGeometry: PopupGeometry | null = null;
 	let resizeAnchor: PopupGeometry | null = null;
+	let latestRequest = 0;
 	const [panelInput, setPanelInput] = createSignal<SummaryInput>();
 	const [refreshToken, setRefreshToken] = createSignal(0);
 
@@ -161,63 +155,26 @@ export default () => {
 		);
 	};
 
-	const isSummaryDisabled = () => {
-		const rules = settings.websiteRules.filter(
-			(r) => r.enableSummary === false,
-		);
-		if (rules.length === 0) return false;
-		const patterns = rules.flatMap((r) => r.urlPatterns);
-		return makeDomainMatcher(patterns)(window.location.hostname) !== null;
-	};
-
-	/**
-	 * Re-run summary generation for the popup that is already open. When the
-	 * page content changed the panel re-requests on its own once the input
-	 * updates; otherwise the refresh token forces a cache-less regeneration so a
-	 * repeated button press or shortcut is never silently ignored.
-	 */
-	const refreshOpenSummary = () => {
-		const current = panelInput();
-		if (!current) return;
-
-		const { content, truncated } = extractPageContent();
-		if (!content.trim()) {
-			logger.warn("No content extracted, keeping the current summary");
-			return;
-		}
-
-		if (current.content === content && current.truncated === truncated) {
-			setRefreshToken((token) => token + 1);
-			return;
-		}
-
-		setPanelInput({ content, truncated, pageContext: getPageContext() });
-	};
-
-	const handleGenerateSummary = () => {
-		if (popupActions?.isVisible()) {
-			if (panelInput()) {
-				logger.info("Summary popup already visible, regenerating");
-				refreshOpenSummary();
-				return;
+	const showSummary = (input: SummaryInput) => {
+		const current = popupActions?.isVisible() && panelInput();
+		if (current) {
+			if (!input.content.trim()) return;
+			if (
+				current.content === input.content &&
+				current.truncated === input.truncated &&
+				JSON.stringify(current.pageContext) ===
+					JSON.stringify(input.pageContext)
+			) {
+				setRefreshToken((token) => token + 1);
+			} else {
+				setPanelInput(input);
 			}
-			// The visible popup is the "no content" placeholder: replace it.
-			closeExistingPopup();
-		}
-
-		if (isSummaryDisabled()) {
-			logger.info("Site is excluded from summary");
-			closeExistingPopup();
 			return;
 		}
-
-		logger.info("Generating summary...");
 		closeExistingPopup();
-
-		const { content, truncated } = extractPageContent();
-		logger.info(`Extracted ${content.length} chars (truncated=${truncated})`);
-		if (!content.trim()) {
+		if (!input.content.trim()) {
 			logger.warn("No content extracted");
+			setPanelInput(undefined);
 			popupActions = popup.addPopup({
 				...getDefaultGeometry(160),
 				content: () => (
@@ -229,9 +186,8 @@ export default () => {
 			return;
 		}
 
-		const pageContext = getPageContext();
 		logger.info("Creating summary popup");
-		setPanelInput({ content, truncated, pageContext });
+		setPanelInput(input);
 
 		const { geometry, anchor } = resolveSummaryGeometry();
 		latestGeometry = geometry;
@@ -263,6 +219,30 @@ export default () => {
 				() => {},
 			);
 		}
+	};
+
+	const handleGenerateSummary = () => {
+		const request = ++latestRequest;
+		const { href, hostname } = window.location;
+		if (isSummaryDisabled(settings.websiteRules, hostname)) {
+			closeExistingPopup();
+			return;
+		}
+		const { content, truncated, hasBodyText } = extractPageContent();
+		const localInput = { content, truncated, pageContext: getPageContext() };
+		const embedded = !hasBodyText ? requestEmbeddedSummary() : undefined;
+		if (!embedded) {
+			showSummary(localInput);
+			return;
+		}
+		void embedded.then((input) => {
+			if (
+				request === latestRequest &&
+				window.location.href === href &&
+				!isSummaryDisabled(settings.websiteRules, hostname)
+			)
+				showSummary(input ?? localInput);
+		});
 	};
 
 	onMount(() => {
@@ -316,6 +296,7 @@ export default () => {
 	});
 
 	onCleanup(() => {
+		latestRequest++;
 		if (messageListener) {
 			browser.runtime.onMessage.removeListener(messageListener);
 		}

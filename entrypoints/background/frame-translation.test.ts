@@ -19,15 +19,16 @@ class MockEvent<T extends Listener> {
 
 class MockPort {
 	readonly name = FRAME_TRANSLATION_PORT_NAME;
-	readonly sender: { frameId: number; tab: { id: number } };
+	readonly sender: { frameId: number; tab: { id: number }; url?: string };
 	readonly onMessage = new MockEvent<(message: unknown) => void>();
 	readonly onDisconnect = new MockEvent<() => void>();
 	readonly messages: unknown[] = [];
 
-	constructor(tabId: number, frameId: number) {
+	constructor(tabId: number, frameId: number, url?: string) {
 		this.sender = {
 			frameId,
 			tab: { id: tabId },
+			url,
 		};
 	}
 
@@ -40,6 +41,28 @@ class MockPort {
 }
 
 describe("FrameTranslationRelay", () => {
+	test("routes summaries to a unique connected child with the requested URL in the tab", () => {
+		const relay = new FrameTranslationRelay();
+		const url = "https://example.net/article?theme=system";
+		const top = new MockPort(1, 0, url);
+		const child = new MockPort(1, 2, url);
+		const otherTab = new MockPort(2, 9, url);
+		const duplicate = new MockPort(1, 4, url);
+
+		relay.connect(top.asRuntimePort());
+		expect(relay.findSummaryFrame(1, url)).toBeUndefined();
+		relay.connect(child.asRuntimePort());
+		relay.connect(otherTab.asRuntimePort());
+		expect(relay.findSummaryFrame(1, `${url}#section`)).toBe(2);
+		expect(
+			relay.findSummaryFrame(1, "https://example.net/article"),
+		).toBeUndefined();
+		relay.connect(duplicate.asRuntimePort());
+		expect(relay.findSummaryFrame(1, url)).toBeUndefined();
+		duplicate.disconnect();
+		expect(relay.findSummaryFrame(1, url)).toBe(2);
+	});
+
 	test("relays top-frame state to existing and late child frames", () => {
 		const relay = new FrameTranslationRelay();
 		const top = new MockPort(7, 0);

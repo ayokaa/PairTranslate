@@ -149,8 +149,6 @@ const PopupImpl = (props: ImplProps) => {
 		),
 	);
 
-	let dragRef: HTMLDivElement | undefined;
-
 	const [viewport, setViewport] = createSignal({
 		width: window.innerWidth,
 		height: window.innerHeight,
@@ -176,237 +174,190 @@ const PopupImpl = (props: ImplProps) => {
 		onCleanup(() => window.removeEventListener("resize", resize));
 	});
 
-	// Track last touch position for movement calculations
-	let lastTouch: { x: number; y: number } | null = null;
-
 	onOuterClick(
 		ref,
 		() => props.setState("visible", false),
 		() => !props.pinned && props.visible,
 	);
 
-	const [dragging, setDragging] = createSignal(false);
-	const [resizing, setResizing] = createSignal(false);
-	createEffect(
-		on([dragging, resizing], ([dragging_, resizing_]) => {
-			const ref_ = ref();
-			if (!ref_) return;
-			if (dragging_ || resizing_) {
-				animateLift(ref_);
-			} else {
-				animateDown(ref_);
-			}
-		}),
-	);
-
-	// Mouse event handlers
-	const onDragStart = (e: MouseEvent) => {
-		if (!ref) return;
-		e.preventDefault();
-		setDragging(true);
-
-		document.addEventListener("mousemove", onDragMove);
-		document.addEventListener("mouseup", onDragEnd);
+	type Gesture = {
+		kind: "move" | "resize";
+		pointerId: number;
+		handle: HTMLElement;
+		clientX: number;
+		clientY: number;
+		x: number;
+		y: number;
+		width: number;
+		height: number;
 	};
+	const [activeGesture, setActiveGesture] = createSignal<Gesture>();
+	const dragging = () => activeGesture()?.kind === "move";
+	createEffect(() => {
+		const element = ref();
+		if (!element) return;
+		if (activeGesture()) {
+			animateLift(element);
+		} else {
+			animateDown(element);
+		}
+	});
 
-	const onDragMove = (e: MouseEvent) => {
-		e.preventDefault();
-		const bounds = positionBounds();
+	const startGesture = (
+		kind: Gesture["kind"],
+		event: PointerEvent & { currentTarget: HTMLElement },
+	) => {
+		if (!event.isPrimary || event.button !== 0 || activeGesture()) return;
 
-		props.setState({
-			x: Math.max(bounds.minX, Math.min(props.x + e.movementX, bounds.maxX)),
-			y: Math.max(bounds.minY, Math.min(props.y + e.movementY, bounds.maxY)),
+		// Keep receiving movement and release while the pointer is over an iframe.
+		event.currentTarget.setPointerCapture(event.pointerId);
+		setActiveGesture({
+			kind,
+			pointerId: event.pointerId,
+			handle: event.currentTarget,
+			clientX: event.clientX,
+			clientY: event.clientY,
+			x: props.x,
+			y: props.y,
+			width: props.width,
+			height: props.height,
 		});
 	};
 
-	const onDragEnd = () => {
-		setDragging(false);
-		document.removeEventListener("mousemove", onDragMove);
-		document.removeEventListener("mouseup", onDragEnd);
-		props.callbacks?.onMoveEnd?.(props.x, props.y);
+	const finishGesture = (gesture: Gesture, persist: boolean) => {
+		setActiveGesture(undefined);
+		if (gesture.handle.hasPointerCapture(gesture.pointerId)) {
+			gesture.handle.releasePointerCapture(gesture.pointerId);
+		}
+		if (!persist || !props.visible) return;
+		if (gesture.kind === "move") {
+			props.callbacks?.onMoveEnd?.(props.x, props.y);
+		} else {
+			props.callbacks?.onResizeEnd?.(props.width, props.height);
+		}
 	};
 
-	// Touch event handlers for dragging
-	const onTouchDragStart = (e: TouchEvent) => {
-		if (!ref || e.touches.length !== 1) return;
-		e.preventDefault();
+	const moveGesture = (event: PointerEvent) => {
+		const gesture = activeGesture();
+		if (!gesture || gesture.pointerId !== event.pointerId) return;
+		if (event.pointerType === "mouse" && !(event.buttons & 1)) {
+			finishGesture(gesture, true);
+			return;
+		}
 
-		const touch = e.touches[0];
-		lastTouch = { x: touch.clientX, y: touch.clientY };
-		setDragging(true);
-
-		document.addEventListener("touchmove", onTouchDragMove, { passive: false });
-		document.addEventListener("touchend", onTouchDragEnd);
-		document.addEventListener("touchcancel", onTouchDragEnd);
+		const dx = event.clientX - gesture.clientX;
+		const dy = event.clientY - gesture.clientY;
+		if (gesture.kind === "move") {
+			const bounds = positionBounds();
+			props.setState({
+				x: Math.max(bounds.minX, Math.min(gesture.x + dx, bounds.maxX)),
+				y: Math.max(bounds.minY, Math.min(gesture.y + dy, bounds.maxY)),
+			});
+		} else {
+			props.setState({
+				width: Math.max(200, gesture.width + dx),
+				height: Math.max(150, gesture.height + dy),
+			});
+		}
 	};
 
-	const onTouchDragMove = (e: TouchEvent) => {
-		if (!lastTouch || e.touches.length !== 1) return;
-		e.preventDefault();
+	const stopGesture = (event: PointerEvent) => {
+		const gesture = activeGesture();
+		if (gesture?.pointerId === event.pointerId) finishGesture(gesture, true);
+	};
 
-		const touch = e.touches[0];
-		const last = lastTouch;
-		const movementX = touch.clientX - last.x;
-		const movementY = touch.clientY - last.y;
-		const bounds = positionBounds();
-
-		props.setState({
-			x: Math.max(bounds.minX, Math.min(props.x + movementX, bounds.maxX)),
-			y: Math.max(bounds.minY, Math.min(props.y + movementY, bounds.maxY)),
+	onMount(() => {
+		const onBlur = () => {
+			const gesture = activeGesture();
+			if (gesture) finishGesture(gesture, true);
+		};
+		window.addEventListener("blur", onBlur);
+		onCleanup(() => {
+			window.removeEventListener("blur", onBlur);
+			const gesture = activeGesture();
+			if (gesture) finishGesture(gesture, false);
 		});
-
-		lastTouch = { x: touch.clientX, y: touch.clientY };
-	};
-
-	const onTouchDragEnd = () => {
-		setDragging(false);
-		lastTouch = null;
-		document.removeEventListener("touchmove", onTouchDragMove);
-		document.removeEventListener("touchend", onTouchDragEnd);
-		document.removeEventListener("touchcancel", onTouchDragEnd);
-		props.callbacks?.onMoveEnd?.(props.x, props.y);
-	};
-
-	// Mouse event handlers for resizing
-	const onResizeStart = (e: MouseEvent) => {
-		e.preventDefault();
-		setResizing(true);
-		document.addEventListener("mousemove", onResizeMove);
-		document.addEventListener("mouseup", onResizeEnd);
-	};
-
-	const onResizeMove = (e: MouseEvent) => {
-		e.preventDefault();
-		props.setState({
-			width: Math.max(200, props.width + e.movementX),
-			height: Math.max(150, props.height + e.movementY),
-		});
-	};
-
-	const onResizeEnd = () => {
-		setResizing(false);
-		document.removeEventListener("mousemove", onResizeMove);
-		document.removeEventListener("mouseup", onResizeEnd);
-		props.callbacks?.onResizeEnd?.(props.width, props.height);
-	};
-
-	// Touch event handlers for resizing
-	const onTouchResizeStart = (e: TouchEvent) => {
-		if (e.touches.length !== 1) return;
-		e.preventDefault();
-
-		const touch = e.touches[0];
-		lastTouch = { x: touch.clientX, y: touch.clientY };
-		setResizing(true);
-
-		document.addEventListener("touchmove", onTouchResizeMove, {
-			passive: false,
-		});
-		document.addEventListener("touchend", onTouchResizeEnd);
-		document.addEventListener("touchcancel", onTouchResizeEnd);
-	};
-
-	const onTouchResizeMove = (e: TouchEvent) => {
-		if (!lastTouch || e.touches.length !== 1) return;
-		e.preventDefault();
-
-		const touch = e.touches[0];
-		const last = lastTouch;
-		const movementX = touch.clientX - last.x;
-		const movementY = touch.clientY - last.y;
-
-		props.setState({
-			width: Math.max(200, props.width + movementX),
-			height: Math.max(150, props.height + movementY),
-		});
-
-		lastTouch = { x: touch.clientX, y: touch.clientY };
-	};
-
-	const onTouchResizeEnd = () => {
-		setResizing(false);
-		lastTouch = null;
-		document.removeEventListener("touchmove", onTouchResizeMove);
-		document.removeEventListener("touchend", onTouchResizeEnd);
-		document.removeEventListener("touchcancel", onTouchResizeEnd);
-		props.callbacks?.onResizeEnd?.(props.width, props.height);
-	};
-
-	onCleanup(() => {
-		// Mouse cleanup
-		document.removeEventListener("mousemove", onDragMove);
-		document.removeEventListener("mouseup", onDragEnd);
-		document.removeEventListener("mousemove", onResizeMove);
-		document.removeEventListener("mouseup", onResizeEnd);
-
-		// Touch cleanup
-		document.removeEventListener("touchmove", onTouchDragMove);
-		document.removeEventListener("touchend", onTouchDragEnd);
-		document.removeEventListener("touchcancel", onTouchDragEnd);
-		document.removeEventListener("touchmove", onTouchResizeMove);
-		document.removeEventListener("touchend", onTouchResizeEnd);
-		document.removeEventListener("touchcancel", onTouchResizeEnd);
 	});
 
 	return (
-		<Show when={shouldRender()}>
-			<div
-				ref={setRef}
-				class="fixed bg-base-200/90 backdrop-blur-md text-base-content rounded-box pt-0 shadow-md shadow-base-200 flex flex-col"
-				onMouseDown={props.onBringToFront}
-				onTouchStart={props.onBringToFront}
-				style={{
-					left: `${props.x}px`,
-					top: `${props.y}px`,
-					width: `${props.width}px`,
-					height: `${props.height}px`,
-					"z-index": props.zIndex,
-				}}
-			>
-				<div class="w-full h-6 bg-neutral text-neutral-content flex items-center justify-center relative rounded-tl-(--radius-box) rounded-tr-(--radius-box)">
-					<div
-						ref={dragRef}
-						class="absolute inset-0 flex justify-center items-center touch-none"
-						classList={{
-							"cursor-grabbing": dragging(),
-							"cursor-grab": !dragging(),
-						}}
-						onMouseDown={onDragStart}
-						onTouchStart={onTouchDragStart}
-					>
-						<GripHorizontal class="color-base-content" size={16} />
-					</div>
-					<Button
-						class="z-10 rounded-none rounded-tl-(--radius-box)"
-						variant={props.pinned ? "primary" : "ghost"}
-						size="xs"
-						onClick={() => props.setState("pinned", (p) => !p)}
-					>
-						<Pin size={16} />
-					</Button>
-					<div class="flex-1" />
-					<Button
-						class="z-10 rounded-none rounded-tr-(--radius-box)"
-						variant="ghost"
-						size="xs"
-						onClick={() => props.setState("visible", false)}
-					>
-						<X size={16} />
-					</Button>
-				</div>
-				<div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-					{props.content()}
-				</div>
-				<button
-					type="button"
-					class="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize touch-none"
-					onMouseDown={onResizeStart}
-					onTouchStart={onTouchResizeStart}
+		<>
+			{/* Keep hit testing in this document when the gesture crosses an iframe. */}
+			<Show when={props.visible && activeGesture()}>
+				<div
+					aria-hidden="true"
+					class="fixed inset-0"
+					style={{
+						"z-index": props.zIndex,
+						cursor: dragging() ? "grabbing" : "nwse-resize",
+					}}
+					onPointerMove={moveGesture}
+					onPointerUp={stopGesture}
+					onPointerCancel={stopGesture}
+				/>
+			</Show>
+			<Show when={shouldRender()}>
+				<div
+					ref={setRef}
+					class="fixed bg-base-200/90 backdrop-blur-md text-base-content rounded-box pt-0 shadow-md shadow-base-200 flex flex-col"
+					onPointerDown={props.onBringToFront}
+					style={{
+						left: `${props.x}px`,
+						top: `${props.y}px`,
+						width: `${props.width}px`,
+						height: `${props.height}px`,
+						"z-index": props.zIndex,
+					}}
 				>
-					<ResizeIcon />
-				</button>
-			</div>
-		</Show>
+					<div class="w-full h-6 bg-neutral text-neutral-content flex items-center justify-center relative rounded-tl-(--radius-box) rounded-tr-(--radius-box)">
+						<div
+							class="absolute inset-0 flex justify-center items-center touch-none select-none"
+							classList={{
+								"cursor-grabbing": dragging(),
+								"cursor-grab": !dragging(),
+							}}
+							onPointerDown={(event) => startGesture("move", event)}
+							onPointerMove={moveGesture}
+							onPointerUp={stopGesture}
+							onPointerCancel={stopGesture}
+							onLostPointerCapture={stopGesture}
+						>
+							<GripHorizontal class="color-base-content" size={16} />
+						</div>
+						<Button
+							class="z-10 rounded-none rounded-tl-(--radius-box)"
+							variant={props.pinned ? "primary" : "ghost"}
+							size="xs"
+							onClick={() => props.setState("pinned", (p) => !p)}
+						>
+							<Pin size={16} />
+						</Button>
+						<div class="flex-1" />
+						<Button
+							class="z-10 rounded-none rounded-tr-(--radius-box)"
+							variant="ghost"
+							size="xs"
+							onClick={() => props.setState("visible", false)}
+						>
+							<X size={16} />
+						</Button>
+					</div>
+					<div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+						{props.content()}
+					</div>
+					<button
+						type="button"
+						class="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize touch-none select-none"
+						onPointerDown={(event) => startGesture("resize", event)}
+						onPointerMove={moveGesture}
+						onPointerUp={stopGesture}
+						onPointerCancel={stopGesture}
+						onLostPointerCapture={stopGesture}
+					>
+						<ResizeIcon />
+					</button>
+				</div>
+			</Show>
+		</>
 	);
 };
 

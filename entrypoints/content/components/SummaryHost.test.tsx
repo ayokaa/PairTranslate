@@ -84,9 +84,11 @@ mock.module("~/utils/page-state", () => ({
 }));
 
 mock.module("~/utils/summary/extract", () => ({
+	findSummaryFrame: () => undefined,
 	extractPageContent: () => ({
 		content: "Article body content",
 		truncated: false,
+		hasBodyText: true,
 	}),
 }));
 

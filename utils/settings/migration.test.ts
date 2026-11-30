@@ -718,6 +718,42 @@ describe("migrateSettings", () => {
 		});
 	});
 
+	test("repairs mixed model references in settings already marked v15", () => {
+		const defaults = generateDefaultSettings();
+		const modelId = "11111111-1111-4111-8111-111111111111";
+		const input = { modelId, thinkingBudget: "low" } as const;
+		const context = { modelId, thinkingBudget: "off" } as const;
+		const result = migrateSettings({
+			...defaults,
+			__v: 15,
+			translate: {
+				...defaults.translate,
+				inTextTranslateModel: modelId,
+				floatingTranslateModel: modelId,
+				inputTranslateModel: input,
+			},
+			summary: {
+				...defaults.summary,
+				summaryModel: modelId,
+				pageContextModel: context,
+			},
+			websiteRules: [
+				{ urlPatterns: ["example.com"], inTextTranslateModel: modelId },
+			],
+			webAdaptation: { ...defaults.webAdaptation, model: modelId },
+		});
+
+		expect(result.__v).toBe(15);
+		expect(result.translate.inTextTranslateModel).toEqual({ modelId });
+		expect(result.translate.floatingTranslateModel).toEqual({ modelId });
+		expect(result.translate.inputTranslateModel).toEqual(input);
+		expect(result.summary.summaryModel).toEqual({ modelId });
+		expect(result.summary.pageContextModel).toEqual(context);
+		expect(result.websiteRules[0].inTextTranslateModel).toEqual({ modelId });
+		expect(result.webAdaptation.model).toEqual({ modelId });
+		expect(migrateSettings(result)).toEqual(result);
+	});
+
 	test("v14 migration preserves existing feature overrides and absent references", () => {
 		const defaults = generateDefaultSettings();
 		const model = {
