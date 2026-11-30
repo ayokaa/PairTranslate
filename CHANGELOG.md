@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep summary and translation popup gestures attached to the pointer when it crosses an iframe, and stop resizing as soon as the gesture ends.
 - Summarize articles embedded in a visible iframe when the surrounding page has no article text and a single main frame can be identified.
 - Recover settings that mix legacy model IDs with per-feature model selections, preserving existing thinking overrides.
 
