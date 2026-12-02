@@ -84,13 +84,22 @@ test("settings schema accepts missing and configured thinkingBudget", () => {
 				models: {
 					"22222222-2222-4222-8222-222222222222": {
 						name: "gpt-5",
-						thinkingBudget: "xhigh",
+						supportedThinkingBudgets: ["xhigh", "low", "xhigh"],
 					},
 				},
 			},
 		},
 	});
 	expect(withThinkingBudget.success).toBe(true);
+	if (withThinkingBudget.success) {
+		const service =
+			withThinkingBudget.data.services["11111111-1111-4111-8111-111111111111"];
+		if (service?.type !== "llm") throw new Error("unreachable");
+		expect(
+			service.models["22222222-2222-4222-8222-222222222222"]
+				.supportedThinkingBudgets,
+		).toEqual(["low", "xhigh"]);
+	}
 });
 
 test("openai reasoning config includes all combined fields", () => {

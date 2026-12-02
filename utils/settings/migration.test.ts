@@ -452,7 +452,6 @@ describe("migrateSettings", () => {
 			name: "gpt-5",
 			temperature: 0.7,
 			maxOutputTokens: 2048,
-			thinkingBudget: "high",
 			extraBody: { top_k: 3 },
 		});
 		expect(service).not.toHaveProperty("model");
@@ -703,7 +702,7 @@ describe("migrateSettings", () => {
 			webAdaptation: { autoEnabled: true, rules: [], modelId },
 		});
 
-		expect(result.__v).toBe(15);
+		expect(result.__v).toBe(SETTINGS_VERSION);
 		expect(result.translate.inTextTranslateModel).toEqual({ modelId });
 		expect(result.translate.floatingTranslateModel).toEqual({ modelId });
 		expect(result.translate.floatingExplainModel).toEqual({ modelId });
@@ -718,14 +717,29 @@ describe("migrateSettings", () => {
 		});
 	});
 
-	test("repairs mixed model references in settings already marked v15", () => {
+	test("v15 to v16 migration strips legacy per-model and feature thinkingBudget and repairs mixed references", () => {
 		const defaults = generateDefaultSettings();
+		const serviceId = "22222222-2222-4222-8222-222222222222";
 		const modelId = "11111111-1111-4111-8111-111111111111";
 		const input = { modelId, thinkingBudget: "low" } as const;
 		const context = { modelId, thinkingBudget: "off" } as const;
 		const result = migrateSettings({
 			...defaults,
 			__v: 15,
+			services: {
+				[serviceId]: {
+					type: "llm",
+					name: "OpenAI",
+					apiSpec: "openai",
+					baseUrl: "https://api.openai.com/v1",
+					models: {
+						[modelId]: {
+							name: "gpt-5",
+							thinkingBudget: "high",
+						},
+					},
+				},
+			},
 			translate: {
 				...defaults.translate,
 				inTextTranslateModel: modelId,
@@ -743,21 +757,25 @@ describe("migrateSettings", () => {
 			webAdaptation: { ...defaults.webAdaptation, model: modelId },
 		});
 
-		expect(result.__v).toBe(15);
+		expect(result.__v).toBe(16);
+		const llmService = result.services[serviceId];
+		if (llmService?.type !== "llm") throw new Error("unreachable");
+		expect(llmService.models[modelId]).toEqual({ name: "gpt-5" });
 		expect(result.translate.inTextTranslateModel).toEqual({ modelId });
 		expect(result.translate.floatingTranslateModel).toEqual({ modelId });
-		expect(result.translate.inputTranslateModel).toEqual(input);
+		expect(result.translate.inputTranslateModel).toEqual({ modelId });
 		expect(result.summary.summaryModel).toEqual({ modelId });
-		expect(result.summary.pageContextModel).toEqual(context);
+		expect(result.summary.pageContextModel).toEqual({ modelId });
 		expect(result.websiteRules[0].inTextTranslateModel).toEqual({ modelId });
 		expect(result.webAdaptation.model).toEqual({ modelId });
 		expect(migrateSettings(result)).toEqual(result);
 	});
 
-	test("v14 migration preserves existing feature overrides and absent references", () => {
+	test("v14 migration clears legacy feature effort during v16 upgrade and preserves absent references", () => {
 		const defaults = generateDefaultSettings();
+		const modelId = "11111111-1111-4111-8111-111111111111";
 		const model = {
-			modelId: "11111111-1111-4111-8111-111111111111",
+			modelId,
 			thinkingBudget: "off",
 		} as const;
 		const result = migrateSettings({
@@ -770,9 +788,9 @@ describe("migrateSettings", () => {
 			},
 			webAdaptation: { ...defaults.webAdaptation, model },
 		});
-		expect(result.translate.inTextTranslateModel).toEqual(model);
+		expect(result.translate.inTextTranslateModel).toEqual({ modelId });
 		expect(result.translate.floatingExplainModel).toBeUndefined();
-		expect(result.webAdaptation.model).toEqual(model);
+		expect(result.webAdaptation.model).toEqual({ modelId });
 		expect(migrateSettings(result)).toEqual(result);
 	});
 
@@ -783,7 +801,7 @@ describe("migrateSettings", () => {
 
 		const result = migrateSettings(v14Settings);
 
-		expect(result.__v).toBe(15);
+		expect(result.__v).toBe(SETTINGS_VERSION);
 		expect(result.summary).toEqual(defaults.summary);
 	});
 });

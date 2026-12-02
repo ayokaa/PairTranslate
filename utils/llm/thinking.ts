@@ -11,6 +11,19 @@ export const THINKING_BUDGET_LEVELS = [
 
 export type ThinkingBudget = (typeof THINKING_BUDGET_LEVELS)[number];
 
+/**
+ * Deduplicate and order supported thinking levels according to
+ * `THINKING_BUDGET_LEVELS`. Returns `undefined` when no levels are selected.
+ */
+export function normalizeSupportedThinkingBudgets(
+	levels?: readonly ThinkingBudget[],
+): ThinkingBudget[] | undefined {
+	if (!levels || levels.length === 0) return undefined;
+	const selected = new Set(levels);
+	const ordered = THINKING_BUDGET_LEVELS.filter((level) => selected.has(level));
+	return ordered.length > 0 ? ordered : undefined;
+}
+
 export const MAX_OUTPUT_TOKENS_PRESETS = [
 	{ label: "16k", value: 16384 },
 	{ label: "32k", value: 32768 },

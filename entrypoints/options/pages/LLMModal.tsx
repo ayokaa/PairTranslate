@@ -14,7 +14,14 @@ import {
 	Thermometer,
 	Trash2,
 } from "lucide-solid";
-import { createEffect, createSignal, For, on, Show } from "solid-js";
+import {
+	createEffect,
+	createMemo,
+	createSignal,
+	For,
+	on,
+	Show,
+} from "solid-js";
 import { v4 as uuidv4 } from "uuid";
 import z from "zod";
 import { Button } from "~/components/Button";
@@ -24,14 +31,16 @@ import { t } from "~/utils/i18n";
 import { createLLMClient } from "~/utils/llm";
 import {
 	MAX_OUTPUT_TOKENS_PRESETS,
+	normalizeSupportedThinkingBudgets,
 	THINKING_BUDGET_LEVELS,
+	type ThinkingBudget,
 } from "~/utils/llm/thinking";
 import {
 	type LLMModelSettings,
 	LLMServiceSettings,
 	type QueueControlSettings,
 } from "~/utils/settings/def";
-import { LLMServiceTemplates } from "~/utils/settings/default";
+import { getLLMServiceTemplates } from "~/utils/settings/default";
 import { QueueOverrideFields } from "../components/QueueOverrideFields";
 
 type LLMService = z.infer<typeof LLMServiceSettings>;
@@ -48,7 +57,7 @@ const hasModelOverrides = (model: LLMModelSettings): boolean =>
 	model.queue !== undefined ||
 	model.temperature !== undefined ||
 	model.maxOutputTokens !== undefined ||
-	model.thinkingBudget !== undefined ||
+	(model.supportedThinkingBudgets?.length ?? 0) > 0 ||
 	model.extraBody !== undefined;
 
 export default (props: LLMModalProps) => {
@@ -97,9 +106,11 @@ export default (props: LLMModalProps) => {
 		}),
 	);
 
+	const serviceTemplates = createMemo(() => getLLMServiceTemplates());
+
 	const handleTemplateChange = (templateName: string) => {
 		setSelectedTemplate(templateName);
-		const template = LLMServiceTemplates.find((t) => t.name === templateName);
+		const template = serviceTemplates().find((t) => t.name === templateName);
 		if (template && template.type === "llm") {
 			setFormData({
 				...formData(),
@@ -173,6 +184,21 @@ export default (props: LLMModalProps) => {
 				...prev,
 				models: { ...prev.models, [modelId]: { ...current, ...patch } },
 			};
+		});
+	};
+
+	const handleToggleSupportedThinkingBudget = (
+		modelId: string,
+		level: ThinkingBudget,
+	) => {
+		const current = formData().models?.[modelId];
+		if (!current) return;
+		const existing = current.supportedThinkingBudgets ?? [];
+		const next = existing.includes(level)
+			? existing.filter((item) => item !== level)
+			: [...existing, level];
+		handleUpdateModel(modelId, {
+			supportedThinkingBudgets: normalizeSupportedThinkingBudgets(next),
 		});
 	};
 
@@ -285,9 +311,11 @@ export default (props: LLMModalProps) => {
 							onChange={(e) => handleTemplateChange(e.target.value)}
 						>
 							<option value="">{t("settings.llmModal.customService")}</option>
-							{LLMServiceTemplates.map((template) => (
-								<option value={template.name}>{template.name}</option>
-							))}
+							<For each={serviceTemplates()}>
+								{(template) => (
+									<option value={template.name}>{template.name}</option>
+								)}
+							</For>
 						</select>
 					</div>
 
@@ -579,36 +607,9 @@ export default (props: LLMModalProps) => {
 													))}
 												</select>
 											</label>
-											<label class="select select-bordered select-sm flex items-center gap-2">
-												<Scale size={14} class="text-base-content/60" />
-												<select
-													class="grow"
-													value={model.thinkingBudget ?? ""}
-													onChange={(e) =>
-														handleUpdateModel(modelId, {
-															thinkingBudget:
-																e.currentTarget.value === ""
-																	? undefined
-																	: (e.currentTarget
-																			.value as (typeof THINKING_BUDGET_LEVELS)[number]),
-														})
-													}
-												>
-													<option value="">
-														{t("settings.llmModal.thinkingBudgetDefault")}
-													</option>
-													{THINKING_BUDGET_LEVELS.map((level) => (
-														<option value={level}>
-															{t(
-																`settings.llmModal.thinkingBudgetOptions.${level}`,
-															)}
-														</option>
-													))}
-												</select>
-											</label>
 											<label
 												class={cn(
-													"input input-bordered input-sm flex items-center gap-2",
+													"input input-bordered input-sm flex items-center gap-2 md:col-span-2",
 													getFieldError(["models", modelId, "extraBody"]) &&
 														"input-error",
 												)}
@@ -627,6 +628,49 @@ export default (props: LLMModalProps) => {
 													placeholder='{"top_k": 3}'
 												/>
 											</label>
+											<div class="space-y-1.5 md:col-span-2">
+												<div class="flex items-center gap-1.5 text-xs font-medium text-base-content/70">
+													<Scale size={14} class="text-base-content/60" />
+													<span>
+														{t("settings.llmModal.supportedThinkingBudgets")}
+													</span>
+												</div>
+												<div class="flex flex-wrap gap-1.5">
+													<For each={THINKING_BUDGET_LEVELS}>
+														{(level) => {
+															const isSelected = () =>
+																model.supportedThinkingBudgets?.includes(
+																	level,
+																) ?? false;
+															return (
+																<button
+																	type="button"
+																	aria-pressed={isSelected()}
+																	class={cn(
+																		"btn btn-xs",
+																		isSelected()
+																			? "btn-primary"
+																			: "btn-outline border-base-300 text-base-content/70",
+																	)}
+																	onClick={() =>
+																		handleToggleSupportedThinkingBudget(
+																			modelId,
+																			level,
+																		)
+																	}
+																>
+																	{t(
+																		`settings.llmModal.thinkingBudgetOptions.${level}`,
+																	)}
+																</button>
+															);
+														}}
+													</For>
+												</div>
+												<p class="text-[0.7rem] text-base-content/50">
+													{t("settings.llmModal.supportedThinkingBudgetsDesc")}
+												</p>
+											</div>
 										</div>
 										{renderError(["models", modelId, "extraBody"])}
 										<QueueOverrideFields

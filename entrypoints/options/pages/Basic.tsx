@@ -5,12 +5,13 @@ import { Button } from "~/components/Button";
 import { ButtonGroup } from "~/components/settings/ButtonGroup";
 import { FormField } from "~/components/settings/FormField";
 import { FormGrid } from "~/components/settings/FormGrid";
+import { OptionSelect } from "~/components/settings/OptionSelect";
 import { SectionResetButton } from "~/components/settings/SectionResetButton";
 import { SettingsCard } from "~/components/settings/SettingsCard";
 import { SettingsToggle } from "~/components/settings/SettingsToggle";
 import { TranslationStyleControls } from "~/components/settings/TranslationStyleControls";
 import { useSettings } from "~/hooks/settings";
-import { t } from "~/utils/i18n";
+import { setUiLocale, t, UI_LOCALE_LABELS, type UiLocale } from "~/utils/i18n";
 import {
 	getDefaultModifierKey,
 	getModifierOptions,
@@ -21,15 +22,26 @@ import ShortcutInput from "../components/ShortcutInput";
 
 export default (props: { navId: string }) => {
 	const { settings, setSettings } = useSettings();
-	const handleReset = () => setSettings("basic", () => generateBasicSettings());
+	const handleReset = () => {
+		setSettings("basic", () => generateBasicSettings());
+		void setUiLocale("auto");
+	};
 
-	const themeOptions = [
+	const languageOptions = () => [
+		{ value: "auto", label: t("settings.basic.languageAuto") },
+		...Object.entries(UI_LOCALE_LABELS).map(([value, label]) => ({
+			value,
+			label,
+		})),
+	];
+
+	const themeOptions = () => [
 		{ value: "light", label: t("settings.basic.themeLight") },
 		{ value: "dark", label: t("settings.basic.themeDark") },
 		{ value: "system", label: t("settings.basic.themeSystem") },
 	];
 
-	const positionOptions = [
+	const positionOptions = () => [
 		{ value: "left", label: t("common.positionLeft") },
 		{ value: "right", label: t("common.positionRight") },
 	];
@@ -49,7 +61,7 @@ export default (props: { navId: string }) => {
 
 		window.open(targetUrl, "_blank", "noopener,noreferrer");
 	};
-	const modifierOptions = getModifierOptions();
+	const modifierOptions = () => getModifierOptions();
 	const selectionModifier = () =>
 		settings.basic.selectionTranslateModifier ?? getDefaultModifierKey();
 
@@ -89,12 +101,24 @@ export default (props: { navId: string }) => {
 			<div class="divider" />
 
 			<FormGrid>
+				<OptionSelect
+					label={t("settings.basic.language")}
+					helperText={t("settings.basic.languageDesc")}
+					options={languageOptions()}
+					value={settings.basic.language ?? "auto"}
+					onChange={(e) => {
+						const nextLocale = e.currentTarget.value as UiLocale;
+						setSettings("basic", "language", nextLocale);
+						void setUiLocale(nextLocale);
+					}}
+				/>
+
 				<FormField
 					label={t("settings.basic.theme")}
 					helperText={t("settings.basic.themeDesc")}
 				>
 					<ButtonGroup
-						options={themeOptions}
+						options={themeOptions()}
 						value={settings.basic.theme}
 						onChange={(value) =>
 							setSettings(
@@ -111,7 +135,7 @@ export default (props: { navId: string }) => {
 					helperText={t("settings.basic.floatingBallPositionDesc")}
 				>
 					<ButtonGroup
-						options={positionOptions}
+						options={positionOptions()}
 						value={settings.basic.floatingBallPosition.side}
 						onChange={(value) =>
 							setSettings(
@@ -252,7 +276,7 @@ export default (props: { navId: string }) => {
 										)
 									}
 								>
-									<For each={modifierOptions}>
+									<For each={modifierOptions()}>
 										{(option) => (
 											<option value={option.value}>{option.label}</option>
 										)}

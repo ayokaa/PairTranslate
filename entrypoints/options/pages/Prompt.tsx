@@ -60,6 +60,7 @@ import {
 import type { PromptSettings } from "~/utils/settings/def";
 import { generatePromptSettings } from "~/utils/settings/default";
 import {
+	getSupportedThinkingBudgets,
 	resolveLLMModel,
 	selectLLMModelOptions,
 } from "~/utils/settings/services";
@@ -869,7 +870,7 @@ const PromptPage = () => {
 					messages: snapshotConversation(conversation),
 					temperature: model.temperature,
 					maxTokens: model.maxOutputTokens,
-					thinkingBudget: model.thinkingBudget,
+					thinkingBudget: getSupportedThinkingBudgets(model)[0],
 					extraBody: model.extraBody,
 				};
 

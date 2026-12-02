@@ -9,7 +9,10 @@ import { getMarkdownFromSection } from "~/utils/markdown";
 import { DEFAULT_DOM_LISTENER } from "~/utils/parser";
 import { waitRpc } from "~/utils/rpc/wxt-def";
 import { getSettings, listenSettings } from "~/utils/settings/helper";
-import { resolveLLMModel } from "~/utils/settings/services";
+import {
+	resolveLLMModel,
+	resolveThinkingBudget,
+} from "~/utils/settings/services";
 import { resolveAdaptationRoots } from "~/utils/web-adaptation/apply";
 import { createExtractedRegionMatcher } from "~/utils/web-adaptation/extracted-regions";
 import {
@@ -176,8 +179,7 @@ async function analyzePage(
 	const resolvedModel = resolveLLMModel(settings.services, selection?.modelId);
 	if (!selection || !resolvedModel) return "noModel";
 	const modelId = selection.modelId;
-	const thinkingBudget =
-		selection.thinkingBudget ?? resolvedModel.model.thinkingBudget;
+	const thinkingBudget = resolveThinkingBudget(settings.services, selection);
 	if (source === "automatic" && !settings.webAdaptation.autoEnabled)
 		return "unchanged";
 	const rules = parseAdaptationRules(settings.webAdaptation.rules);

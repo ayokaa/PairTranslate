@@ -1,4 +1,5 @@
 import { PROMPT_ID } from "../constants";
+import type { ThinkingBudget } from "../llm/thinking";
 import type {
 	LLMModelSettings,
 	ServiceSettings,
@@ -126,7 +127,7 @@ type LegacyLLMServiceV9 = Omit<
 	model?: string;
 	temperature?: number;
 	maxOutputTokens?: number;
-	thinkingBudget?: LLMModelSettings["thinkingBudget"];
+	thinkingBudget?: ThinkingBudget;
 	extraBody?: Record<string, unknown>;
 };
 
@@ -216,6 +217,11 @@ export const migrateSettings = (raw: unknown): SettingsSchema => {
 		if (version === 14) {
 			working = migrateV14ToV15(working as LegacySettingsV14);
 			version = 15;
+			continue;
+		}
+		if (version === 15) {
+			working = migrateV15ToV16(working as LegacySettingsV15);
+			version = 16;
 			continue;
 		}
 
@@ -444,7 +450,7 @@ function migrateV9ToV10(oldSettings: LegacySettingsV9): LegacySettingsV14 {
 			model,
 			temperature,
 			maxOutputTokens,
-			thinkingBudget,
+			thinkingBudget: _thinkingBudget,
 			extraBody,
 			...rest
 		} = service;
@@ -456,7 +462,6 @@ function migrateV9ToV10(oldSettings: LegacySettingsV9): LegacySettingsV14 {
 				name: model,
 				...(temperature !== undefined && { temperature }),
 				...(maxOutputTokens !== undefined && { maxOutputTokens }),
-				...(thinkingBudget !== undefined && { thinkingBudget }),
 				...(extraBody !== undefined && { extraBody }),
 			};
 		}
@@ -568,7 +573,30 @@ function toModelSelection(
 	return typeof value === "string" ? { modelId: value } : value;
 }
 
-function migrateV14ToV15(oldSettings: LegacySettingsV14): SettingsSchema {
+type LegacyLLMModelV15 = LLMModelSettings & {
+	thinkingBudget?: ThinkingBudget;
+};
+
+type LegacySettingsV15 = Omit<SettingsSchema, "services"> & {
+	services: Record<
+		string,
+		| Exclude<ServiceSettings, { type: "llm" }>
+		| (Omit<Extract<ServiceSettings, { type: "llm" }>, "models"> & {
+				models: Record<string, LegacyLLMModelV15>;
+		  })
+	>;
+};
+
+function stripSelectionThinkingBudget(
+	selection: LegacyModelSelection | undefined,
+): ModelSelectionSettings | undefined {
+	if (!selection) return undefined;
+	return typeof selection === "string"
+		? { modelId: selection }
+		: { modelId: selection.modelId };
+}
+
+function migrateV14ToV15(oldSettings: LegacySettingsV14): LegacySettingsV15 {
 	const { model, modelId, ...webAdaptation } = oldSettings.webAdaptation;
 	const adaptationModel = toModelSelection(model ?? modelId);
 	const summary = oldSettings.summary ?? generateSummarySettings();
@@ -603,6 +631,68 @@ function migrateV14ToV15(oldSettings: LegacySettingsV14): SettingsSchema {
 			...(adaptationModel ? { model: adaptationModel } : {}),
 		},
 		__v: 15,
+	};
+}
+
+function migrateV15ToV16(oldSettings: LegacySettingsV15): SettingsSchema {
+	const services: ServicesSettings = {};
+	for (const [serviceId, service] of Object.entries(oldSettings.services)) {
+		if (service.type !== "llm") {
+			services[serviceId] = service;
+			continue;
+		}
+		const models: Record<string, LLMModelSettings> = {};
+		for (const [modelId, model] of Object.entries(service.models ?? {})) {
+			const { thinkingBudget: _legacyBudget, ...restModel } = model;
+			models[modelId] = restModel;
+		}
+		services[serviceId] = { ...service, models };
+	}
+
+	return {
+		...oldSettings,
+		services,
+		translate: {
+			...oldSettings.translate,
+			inTextTranslateModel: stripSelectionThinkingBudget(
+				oldSettings.translate.inTextTranslateModel,
+			),
+			floatingTranslateModel: stripSelectionThinkingBudget(
+				oldSettings.translate.floatingTranslateModel,
+			),
+			floatingExplainModel: stripSelectionThinkingBudget(
+				oldSettings.translate.floatingExplainModel,
+			),
+			inputTranslateModel: stripSelectionThinkingBudget(
+				oldSettings.translate.inputTranslateModel,
+			),
+		},
+		summary: {
+			...oldSettings.summary,
+			summaryModel: stripSelectionThinkingBudget(
+				oldSettings.summary.summaryModel,
+			),
+			pageContextModel: stripSelectionThinkingBudget(
+				oldSettings.summary.pageContextModel,
+			),
+		},
+		websiteRules: oldSettings.websiteRules.map((rule) => ({
+			...rule,
+			inTextTranslateModel: stripSelectionThinkingBudget(
+				rule.inTextTranslateModel,
+			),
+		})),
+		webAdaptation: {
+			...oldSettings.webAdaptation,
+			...(oldSettings.webAdaptation.model
+				? {
+						model: stripSelectionThinkingBudget(
+							oldSettings.webAdaptation.model,
+						),
+					}
+				: {}),
+		},
+		__v: 16,
 	};
 }
 

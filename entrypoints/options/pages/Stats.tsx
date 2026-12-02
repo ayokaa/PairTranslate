@@ -20,8 +20,8 @@ import {
 import { useCacheStats } from "../hooks/useCacheStats";
 
 interface StatMetric {
-	label: string;
-	desc?: string;
+	label: () => string;
+	desc?: () => string;
 	value: () => string;
 }
 
@@ -54,55 +54,55 @@ export default (props: { navId: string }) => {
 
 	const generalMetrics: StatMetric[] = [
 		{
-			label: t("settings.stats.chars"),
-			desc: t("settings.stats.charsDesc"),
+			label: () => t("settings.stats.chars"),
+			desc: () => t("settings.stats.charsDesc"),
 			value: () => stats().chars.toLocaleString(),
 		},
 		{
-			label: t("settings.stats.llmRequests"),
+			label: () => t("settings.stats.llmRequests"),
 			value: () => stats().llmRequests.toLocaleString(),
 		},
 		{
-			label: t("settings.stats.traditionalRequests"),
+			label: () => t("settings.stats.traditionalRequests"),
 			value: () => stats().traditionalRequests.toLocaleString(),
 		},
 		{
-			label: t("settings.stats.cacheHits"),
-			desc: t("settings.stats.cacheHitsDesc"),
+			label: () => t("settings.stats.cacheHits"),
+			desc: () => t("settings.stats.cacheHitsDesc"),
 			value: () => stats().cacheHits.toLocaleString(),
 		},
 	];
 
 	const tokenMetrics: StatMetric[] = [
 		{
-			label: t("settings.stats.promptTokens"),
+			label: () => t("settings.stats.promptTokens"),
 			value: () => stats().promptTokens.toLocaleString(),
 		},
 		{
-			label: t("settings.stats.completionTokens"),
+			label: () => t("settings.stats.completionTokens"),
 			value: () => stats().completionTokens.toLocaleString(),
 		},
 		{
-			label: t("settings.stats.totalTokens"),
+			label: () => t("settings.stats.totalTokens"),
 			value: () => stats().totalTokens.toLocaleString(),
 		},
 		{
-			label: t("settings.stats.cachedTokens"),
+			label: () => t("settings.stats.cachedTokens"),
 			value: () => stats().cachedTokens.toLocaleString(),
 		},
 	];
 
 	const webAdaptationTokenMetrics: StatMetric[] = [
 		{
-			label: t("settings.stats.promptTokens"),
+			label: () => t("settings.stats.promptTokens"),
 			value: () => stats().webAdaptationPromptTokens.toLocaleString(),
 		},
 		{
-			label: t("settings.stats.completionTokens"),
+			label: () => t("settings.stats.completionTokens"),
 			value: () => stats().webAdaptationCompletionTokens.toLocaleString(),
 		},
 		{
-			label: t("settings.stats.totalTokens"),
+			label: () => t("settings.stats.totalTokens"),
 			value: () => stats().webAdaptationTotalTokens.toLocaleString(),
 		},
 	];
@@ -113,23 +113,23 @@ export default (props: { navId: string }) => {
 	// it deliberately sits outside the reset button's reach.
 	const cacheMetrics: StatMetric[] = [
 		{
-			label: t("settings.stats.cacheEntries"),
-			desc: t("settings.stats.cacheEntriesDesc"),
+			label: () => t("settings.stats.cacheEntries"),
+			desc: () => t("settings.stats.cacheEntriesDesc"),
 			value: () => (cacheStats()?.entries ?? 0).toLocaleString(),
 		},
 		{
-			label: t("settings.stats.cacheStorage"),
-			desc: t("settings.stats.cacheStorageDesc"),
+			label: () => t("settings.stats.cacheStorage"),
+			desc: () => t("settings.stats.cacheStorageDesc"),
 			value: () => formatBytes(cacheStats()?.bytes ?? 0),
 		},
 		{
-			label: t("settings.stats.cacheCapacity"),
-			desc: t("settings.stats.cacheCapacityDesc"),
+			label: () => t("settings.stats.cacheCapacity"),
+			desc: () => t("settings.stats.cacheCapacityDesc"),
 			value: () => (cacheStats()?.maxSize ?? 0).toLocaleString(),
 		},
 		{
-			label: t("settings.stats.cacheOldest"),
-			desc: t("settings.stats.cacheOldestDesc"),
+			label: () => t("settings.stats.cacheOldest"),
+			desc: () => t("settings.stats.cacheOldestDesc"),
 			value: () => {
 				const oldest = cacheStats()?.oldestUsedAt ?? 0;
 				return oldest > 0 ? new Date(oldest).toLocaleString() : "—";
@@ -146,12 +146,12 @@ export default (props: { navId: string }) => {
 	const renderMetric = (metric: StatMetric) => (
 		<Stats.Stat centered class="px-4 py-3">
 			<Stats.Title class="stat-title text-xs uppercase tracking-wide text-base-content/60">
-				{metric.label}
+				{metric.label()}
 			</Stats.Title>
 			<Stats.Value class="text-lg tabular-nums">{metric.value()}</Stats.Value>
 			{metric.desc && (
 				<Stats.Desc class="text-[11px] text-base-content/60">
-					{metric.desc}
+					{metric.desc()}
 				</Stats.Desc>
 			)}
 		</Stats.Stat>
@@ -167,10 +167,10 @@ export default (props: { navId: string }) => {
 		</Stats.Root>
 	);
 
-	const renderGroup = (label: string, metrics: StatMetric[]) => (
+	const renderGroup = (label: () => string, metrics: StatMetric[]) => (
 		<div>
 			<SectionHeading size="sm" class="mb-0">
-				{label}
+				{label()}
 			</SectionHeading>
 			{renderStatsRow(metrics)}
 		</div>
@@ -191,10 +191,10 @@ export default (props: { navId: string }) => {
 				{t("settings.stats.description")}
 			</p>
 			<div class="space-y-4">
-				{renderGroup(t("settings.stats.usageGroup"), generalMetrics)}
-				{renderGroup(t("settings.stats.tokenUsage"), tokenMetrics)}
+				{renderGroup(() => t("settings.stats.usageGroup"), generalMetrics)}
+				{renderGroup(() => t("settings.stats.tokenUsage"), tokenMetrics)}
 				{renderGroup(
-					t("settings.stats.webAdaptationTokenUsage"),
+					() => t("settings.stats.webAdaptationTokenUsage"),
 					webAdaptationTokenMetrics,
 				)}
 

@@ -16,8 +16,12 @@ import { t } from "~/utils/i18n";
 import type { ThinkingBudget } from "~/utils/llm/thinking";
 import type { WebsiteRuleSettings } from "~/utils/settings";
 import {
+	getSupportedThinkingBudgets,
 	resolveLLMModel,
+	resolveThinkingBudget,
 	selectLLMModelOptions,
+	selectModelSelection,
+	selectModelThinkingBudget,
 	selectServicesByType,
 } from "~/utils/settings/services";
 
@@ -332,36 +336,45 @@ export const WebsiteRuleEditor = (props: Props) => {
 									"inTextTranslateModel",
 									value === "default"
 										? undefined
-										: {
-												modelId: value,
-												thinkingBudget:
-													local.inTextTranslateModel?.thinkingBudget,
-											},
+										: selectModelSelection(
+												settings.services,
+												local.inTextTranslateModel,
+												value,
+											),
 								);
 							}}
 							options={modelOptions()}
 						/>
 					</FormField>
-					<Show when={selectedModel()}>
-						{(model) => (
-							<FormField label={t("settings.modelSelection.thinkingBudget")}>
-								<Select
-									value={local.inTextTranslateModel?.thinkingBudget ?? ""}
-									onChange={(event) => {
-										const current = local.inTextTranslateModel;
-										if (!current) return;
-										const value = event.currentTarget.value;
-										setLocal("inTextTranslateModel", {
-											...current,
-											thinkingBudget: value
-												? (value as ThinkingBudget)
-												: undefined,
-										});
-									}}
-									options={thinkingBudgetOptions(model().model.thinkingBudget)}
-								/>
-							</FormField>
-						)}
+					<Show
+						when={
+							getSupportedThinkingBudgets(selectedModel()?.model).length > 0
+						}
+					>
+						<FormField label={t("settings.modelSelection.thinkingBudget")}>
+							<Select
+								value={
+									resolveThinkingBudget(
+										settings.services,
+										local.inTextTranslateModel,
+									) ?? ""
+								}
+								onChange={(event) => {
+									const value = event.currentTarget.value as ThinkingBudget;
+									if (!value) return;
+									setLocal(
+										"inTextTranslateModel",
+										selectModelThinkingBudget(
+											local.inTextTranslateModel,
+											value,
+										),
+									);
+								}}
+								options={thinkingBudgetOptions(
+									getSupportedThinkingBudgets(selectedModel()?.model),
+								)}
+							/>
+						</FormField>
 					</Show>
 				</div>
 			</div>
