@@ -21,13 +21,18 @@ beforeAll(() => {
 });
 
 describe("page context cache", () => {
-	test("isolates effective effort while sharing inherited and explicit matching defaults", async () => {
+	test("isolates effective effort while sharing default and explicit matching effort", async () => {
 		const services: ServicesSettings = {
 			provider: {
 				type: "llm",
 				name: "Test",
 				apiSpec: "openai",
-				models: { model: { name: "Test", thinkingBudget: "high" } },
+				models: {
+					model: {
+						name: "Test",
+						supportedThinkingBudgets: ["off", "low", "high"],
+					},
+				},
 			},
 		};
 		const options = {
@@ -44,31 +49,28 @@ describe("page context cache", () => {
 				return { output: `context ${received.length}` };
 			},
 		};
+		// Missing thinkingBudget resolves to first supported level ("off").
 		expect(await ensurePageContext(options)).toBe("context 1");
-		expect(
-			await ensurePageContext({
-				...options,
-				model: { modelId: "model", thinkingBudget: "high" },
-			}),
-		).toBe("context 1");
 		expect(
 			await ensurePageContext({
 				...options,
 				model: { modelId: "model", thinkingBudget: "off" },
 			}),
+		).toBe("context 1");
+		expect(
+			await ensurePageContext({
+				...options,
+				model: { modelId: "model", thinkingBudget: "high" },
+			}),
 		).toBe("context 2");
 		(
 			services.provider as Extract<ServicesSettings[string], { type: "llm" }>
-		).models.model.thinkingBudget = "off";
-		expect(await ensurePageContext(options)).toBe("context 2");
-		(
-			services.provider as Extract<ServicesSettings[string], { type: "llm" }>
-		).models.model.thinkingBudget = "low";
+		).models.model.supportedThinkingBudgets = ["low"];
 		expect(await ensurePageContext(options)).toBe("context 3");
 		expect(received).toHaveLength(3);
 		expect(received[1]).toMatchObject({
 			modelId: "model",
-			thinkingBudget: "off",
+			thinkingBudget: "high",
 		});
 	});
 	test("same-page fragment navigation reuses the cached context", async () => {

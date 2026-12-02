@@ -38,13 +38,14 @@ import {
 import { t } from "~/utils/i18n";
 import { isApple } from "~/utils/isapple";
 import type { ThinkingBudget } from "~/utils/llm/thinking";
+import type { ModelSelectionSettings } from "~/utils/settings/model-selection";
 import {
-	type ModelSelectionSettings,
-	withModelId,
-} from "~/utils/settings/model-selection";
-import {
+	getSupportedThinkingBudgets,
 	resolveLLMModel,
+	resolveThinkingBudget,
 	selectLLMModelOptions,
+	selectModelSelection,
+	selectModelThinkingBudget,
 	selectServicesByType,
 } from "~/utils/settings/services";
 import {
@@ -175,16 +176,21 @@ const SidebarContent = () => {
 	};
 
 	const persistModelId = async (value: string) => {
-		await persistModel(withModelId(resolvedModel(), value || undefined));
+		await persistModel(
+			selectModelSelection(
+				settingsCtx.settings.services,
+				resolvedModel(),
+				value || undefined,
+			),
+		);
 	};
 
 	const persistThinkingBudget = async (value: string) => {
 		const current = resolvedModel();
-		if (!current) return;
-		await persistModel({
-			...current,
-			thinkingBudget: value ? (value as ThinkingBudget) : undefined,
-		});
+		if (!current || !value) return;
+		await persistModel(
+			selectModelThinkingBudget(current, value as ThinkingBudget),
+		);
 	};
 
 	const persistTargetLang = async (value: string) => {
@@ -227,7 +233,13 @@ const SidebarContent = () => {
 		);
 		setError(undefined);
 		if (item.modelId) {
-			setSelectedModel(withModelId(resolvedModel(), item.modelId));
+			setSelectedModel(
+				selectModelSelection(
+					settingsCtx.settings.services,
+					resolvedModel(),
+					item.modelId,
+				),
+			);
 		}
 		if (item.targetLang) {
 			setTargetLang(item.targetLang);
@@ -317,25 +329,33 @@ const SidebarContent = () => {
 										size="sm"
 									/>
 								</div>
-								<Show when={resolvedLLMModel()}>
-									{(model) => (
-										<div class="flex flex-col gap-1">
-											<span class="text-xs font-semibold uppercase tracking-wide text-base-content/70">
-												{t("settings.modelSelection.thinkingBudget")}
-											</span>
-											<Select
-												class="w-full"
-												options={thinkingBudgetOptions(
-													model().model.thinkingBudget,
-												)}
-												value={resolvedModel()?.thinkingBudget ?? ""}
-												onChange={(event) =>
-													void persistThinkingBudget(event.currentTarget.value)
-												}
-												size="sm"
-											/>
-										</div>
-									)}
+								<Show
+									when={
+										getSupportedThinkingBudgets(resolvedLLMModel()?.model)
+											.length > 0
+									}
+								>
+									<div class="flex flex-col gap-1">
+										<span class="text-xs font-semibold uppercase tracking-wide text-base-content/70">
+											{t("settings.modelSelection.thinkingBudget")}
+										</span>
+										<Select
+											class="w-full"
+											options={thinkingBudgetOptions(
+												getSupportedThinkingBudgets(resolvedLLMModel()?.model),
+											)}
+											value={
+												resolveThinkingBudget(
+													settingsCtx.settings.services,
+													resolvedModel(),
+												) ?? ""
+											}
+											onChange={(event) =>
+												void persistThinkingBudget(event.currentTarget.value)
+											}
+											size="sm"
+										/>
+									</div>
 								</Show>
 								<div class="flex flex-col gap-1">
 									<span class="text-xs font-semibold uppercase tracking-wide text-base-content/70">

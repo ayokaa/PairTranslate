@@ -432,14 +432,14 @@ test("oversized batch estimate is clamped to bucket capacity instead of starving
 	expect(response.output).toBe("译文");
 });
 
-test("feature effort overrides the model default in unary and streaming requests", async () => {
+test("feature effort resolves against configured supportedThinkingBudgets in unary and streaming requests", async () => {
 	const configuredModel = (
 		settings!.services[SERVICE_ID] as Extract<
 			SettingsSchema["services"][string],
 			{ type: "llm" }
 		>
 	).models[MODEL_ID];
-	configuredModel.thinkingBudget = "high";
+	configuredModel.supportedThinkingBudgets = ["off", "low", "high"];
 	const received: ChatRequest["thinkingBudget"][] = [];
 	chatHandler = async (request) => {
 		received.push(request.thinkingBudget);
@@ -458,27 +458,34 @@ test("feature effort overrides the model default in unary and streaming requests
 		dstLang: DST,
 		cleanCache: true,
 	};
+	// Omitted thinkingBudget falls back to first supported level ("off").
 	await unary(ctx, options, "Hello");
 	await unary(ctx, { ...options, thinkingBudget: "low" }, "Hello");
-	await unary(ctx, { ...options, thinkingBudget: "off" }, "Hello");
+	await unary(ctx, { ...options, thinkingBudget: "high" }, "Hello");
 	for await (const chunk of stream(
 		ctx,
-		{ ...options, thinkingBudget: "off" },
+		{ ...options, thinkingBudget: "high" },
 		"Hello",
 	))
 		void chunk;
-	expect(received).toEqual(["high", "low", "off", "off"]);
-	expect(configuredModel.thinkingBudget).toBe("high");
+	// Unsupported effort falls back to first supported level ("off").
+	await unary(ctx, { ...options, thinkingBudget: "max" }, "Hello");
+	expect(received).toEqual(["off", "low", "high", "high", "off"]);
+	expect(configuredModel.supportedThinkingBudgets).toEqual([
+		"off",
+		"low",
+		"high",
+	]);
 });
 
-test("whole-response caches share equal effective effort and isolate off and changed defaults", async () => {
+test("whole-response caches share equal effective effort and isolate different efforts", async () => {
 	const configuredModel = (
 		settings!.services[SERVICE_ID] as Extract<
 			SettingsSchema["services"][string],
 			{ type: "llm" }
 		>
 	).models[MODEL_ID];
-	configuredModel.thinkingBudget = "high";
+	configuredModel.supportedThinkingBudgets = ["off", "low", "high"];
 	const calls: ChatRequest["thinkingBudget"][] = [];
 	chatHandler = async (request) => {
 		calls.push(request.thinkingBudget);
@@ -496,20 +503,20 @@ test("whole-response caches share equal effective effort and isolate off and cha
 	};
 	await unary(ctx, options, "Hello");
 	expect(
-		(await cachedUnary(ctx, { ...options, thinkingBudget: "high" }, "Hello"))
+		(await cachedUnary(ctx, { ...options, thinkingBudget: "off" }, "Hello"))
 			?.output,
-	).toBe("translated:high");
+	).toBe("translated:off");
 	expect(
-		await cachedUnary(ctx, { ...options, thinkingBudget: "off" }, "Hello"),
+		await cachedUnary(ctx, { ...options, thinkingBudget: "high" }, "Hello"),
 	).toBeNull();
-	await unary(ctx, { ...options, thinkingBudget: "off" }, "Hello");
-	configuredModel.thinkingBudget = "off";
+	await unary(ctx, { ...options, thinkingBudget: "high" }, "Hello");
+	configuredModel.supportedThinkingBudgets = ["high"];
 	expect((await cachedUnary(ctx, options, "Hello"))?.output).toBe(
-		"translated:off",
+		"translated:high",
 	);
-	configuredModel.thinkingBudget = "low";
+	configuredModel.supportedThinkingBudgets = ["low"];
 	expect(await cachedUnary(ctx, options, "Hello")).toBeNull();
-	expect(calls).toEqual(["high", "off"]);
+	expect(calls).toEqual(["off", "high"]);
 });
 
 test("thin batch caches and single retries use the effective effort", async () => {
@@ -518,7 +525,7 @@ test("thin batch caches and single retries use the effective effort", async () =
 			SettingsSchema["services"][string],
 			{ type: "llm" }
 		>
-	).models[MODEL_ID].thinkingBudget = "high";
+	).models[MODEL_ID].supportedThinkingBudgets = ["off", "high"];
 	const calls: ChatRequest["thinkingBudget"][] = [];
 	chatHandler = async (request) => {
 		calls.push(request.thinkingBudget);
@@ -536,30 +543,30 @@ test("thin batch caches and single retries use the effective effort", async () =
 	await unary(ctx, options, ["Paragraph"]);
 	expect(
 		(
-			await cachedUnary(ctx, { ...options, thinkingBudget: "high" }, [
-				"Paragraph",
-			])
-		)?.output,
-	).toEqual(["译文 high"]);
-	expect(
-		await cachedUnary(ctx, { ...options, thinkingBudget: "off" }, [
-			"Paragraph",
-		]),
-	).toBeNull();
-	await unary(ctx, { ...options, thinkingBudget: "off", cleanCache: true }, [
-		"Paragraph",
-	]);
-	expect(
-		(
 			await cachedUnary(ctx, { ...options, thinkingBudget: "off" }, [
 				"Paragraph",
 			])
 		)?.output,
 	).toEqual(["译文 off"]);
-	expect((await cachedUnary(ctx, options, ["Paragraph"]))?.output).toEqual([
-		"译文 high",
+	expect(
+		await cachedUnary(ctx, { ...options, thinkingBudget: "high" }, [
+			"Paragraph",
+		]),
+	).toBeNull();
+	await unary(ctx, { ...options, thinkingBudget: "high", cleanCache: true }, [
+		"Paragraph",
 	]);
-	expect(calls).toEqual(["high", "off"]);
+	expect(
+		(
+			await cachedUnary(ctx, { ...options, thinkingBudget: "high" }, [
+				"Paragraph",
+			])
+		)?.output,
+	).toEqual(["译文 high"]);
+	expect((await cachedUnary(ctx, options, ["Paragraph"]))?.output).toEqual([
+		"译文 off",
+	]);
+	expect(calls).toEqual(["off", "high"]);
 });
 
 test("stream cache lookup and persistence distinguish effective effort", async () => {
@@ -568,7 +575,7 @@ test("stream cache lookup and persistence distinguish effective effort", async (
 			SettingsSchema["services"][string],
 			{ type: "llm" }
 		>
-	).models[MODEL_ID].thinkingBudget = "high";
+	).models[MODEL_ID].supportedThinkingBudgets = ["off", "high"];
 	const calls: ChatRequest["thinkingBudget"][] = [];
 	streamHandler = async function* (request) {
 		calls.push(request.thinkingBudget);
@@ -592,9 +599,9 @@ test("stream cache lookup and persistence distinguish effective effort", async (
 			text += chunk.content ?? "";
 		return text;
 	};
-	expect(await read()).toBe("译文 high");
+	expect(await read()).toBe("译文 off");
+	expect(await read("off")).toBe("译文 off");
 	expect(await read("high")).toBe("译文 high");
-	expect(await read("off")).toBe("译文 off");
-	expect(await read("off")).toBe("译文 off");
-	expect(calls).toEqual(["high", "off"]);
+	expect(await read("high")).toBe("译文 high");
+	expect(calls).toEqual(["off", "high"]);
 });

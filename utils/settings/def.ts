@@ -1,5 +1,9 @@
 import z from "zod";
-import { THINKING_BUDGET_LEVELS } from "../llm/thinking";
+import { UI_LOCALES } from "../i18n-locales";
+import {
+	normalizeSupportedThinkingBudgets,
+	THINKING_BUDGET_LEVELS,
+} from "../llm/thinking";
 import { getDefaultModifierKey, SELECTION_MODIFIER_KEYS } from "../modifier";
 import { WebAdaptationSettings } from "../web-adaptation/model";
 import { ModelSelectionSettings } from "./model-selection";
@@ -23,6 +27,7 @@ export type TranslationStyleSettings = z.infer<typeof TranslationStyleSettings>;
 
 export const BasicSettings = z.object({
 	enabled: z.boolean().default(true),
+	language: z.enum(UI_LOCALES).default("auto"),
 	theme: z.enum(["light", "dark", "system"]).default("system"),
 	selectionPopupEnabled: z.boolean().default(true),
 	autoPin: z.boolean().default(false),
@@ -69,7 +74,10 @@ export const LLMModelSettings = z.object({
 	queue: QueueOverrideSettings,
 	temperature: z.number().optional(),
 	maxOutputTokens: z.number().optional(),
-	thinkingBudget: z.enum(THINKING_BUDGET_LEVELS).optional(),
+	supportedThinkingBudgets: z
+		.array(z.enum(THINKING_BUDGET_LEVELS))
+		.transform((levels) => normalizeSupportedThinkingBudgets(levels))
+		.optional(),
 	extraBody: z.record(z.string(), z.unknown()).optional(),
 });
 export type LLMModelSettings = z.infer<typeof LLMModelSettings>;

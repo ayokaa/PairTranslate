@@ -1,4 +1,7 @@
-import type { ThinkingBudget } from "~/utils/llm/thinking";
+import {
+	normalizeSupportedThinkingBudgets,
+	type ThinkingBudget,
+} from "~/utils/llm/thinking";
 import type {
 	LLMModelSettings,
 	QueueControlSettings,
@@ -86,15 +89,94 @@ export function resolveQueueSettings(
 	};
 }
 
+export function getSupportedThinkingBudgets(
+	model: LLMModelSettings | undefined,
+): ThinkingBudget[] {
+	return (
+		normalizeSupportedThinkingBudgets(model?.supportedThinkingBudgets) ?? []
+	);
+}
+
+/**
+ * Create a bound model selection when switching models in a feature slot.
+ * Preserves the previous model's configured thinking effort in
+ * `thinkingBudgetsByModel`, restores the target model's last configured effort
+ * if still supported, or falls back to the target model's first supported level
+ * (omitting thinking effort when the target model has none configured).
+ */
+export function selectModelSelection(
+	services: Record<string, ServiceSettings>,
+	current: ModelSelectionSettings | undefined,
+	modelId: string | undefined,
+): ModelSelectionSettings | undefined {
+	if (!modelId) return undefined;
+
+	const history: Record<string, ThinkingBudget> = {
+		...(current?.thinkingBudgetsByModel ?? {}),
+	};
+	if (current?.modelId && current.thinkingBudget) {
+		history[current.modelId] = current.thinkingBudget;
+	}
+
+	const supported = getSupportedThinkingBudgets(
+		resolveLLMModel(services, modelId)?.model,
+	);
+
+	if (supported.length === 0) {
+		return Object.keys(history).length > 0
+			? { modelId, thinkingBudget: undefined, thinkingBudgetsByModel: history }
+			: { modelId, thinkingBudget: undefined };
+	}
+
+	const remembered = history[modelId];
+	const thinkingBudget =
+		remembered && supported.includes(remembered) ? remembered : supported[0];
+
+	return {
+		modelId,
+		thinkingBudget,
+		thinkingBudgetsByModel: {
+			...history,
+			[modelId]: thinkingBudget,
+		},
+	};
+}
+
+/**
+ * Update the thinking effort for the currently selected model and remember it
+ * for that model in `thinkingBudgetsByModel`.
+ */
+export function selectModelThinkingBudget(
+	current: ModelSelectionSettings | undefined,
+	thinkingBudget: ThinkingBudget,
+): ModelSelectionSettings | undefined {
+	if (!current) return undefined;
+	return {
+		...current,
+		thinkingBudget,
+		thinkingBudgetsByModel: {
+			...(current.thinkingBudgetsByModel ?? {}),
+			[current.modelId]: thinkingBudget,
+		},
+	};
+}
+
 export function resolveThinkingBudget(
 	services: Record<string, ServiceSettings>,
 	selection: ModelSelectionSettings | undefined,
 ): ThinkingBudget | undefined {
 	if (!selection) return undefined;
-	return (
-		selection.thinkingBudget ??
-		resolveLLMModel(services, selection.modelId)?.model.thinkingBudget
+	const supported = getSupportedThinkingBudgets(
+		resolveLLMModel(services, selection.modelId)?.model,
 	);
+	if (supported.length === 0) return undefined;
+	if (
+		selection.thinkingBudget &&
+		supported.includes(selection.thinkingBudget)
+	) {
+		return selection.thinkingBudget;
+	}
+	return supported[0];
 }
 
 export function formatLLMModelLabel(

@@ -23,6 +23,7 @@ import { SETTINGS_VERSION } from "./version";
 export function generateBasicSettings(): s.BasicSettings {
 	return {
 		enabled: true,
+		language: "auto",
 		theme: "system",
 		selectionPopupEnabled: true,
 		autoPin: false,

@@ -2,6 +2,7 @@ import {
 	type Accessor,
 	createContext,
 	createSignal,
+	For,
 	type JSX,
 	onCleanup,
 	onMount,
@@ -14,6 +15,7 @@ import {
 	type SetStoreFunction,
 	unwrap,
 } from "solid-js/store";
+import { setUiLocale, uiLocale } from "~/utils/i18n-state";
 import type * as s from "~/utils/settings/def";
 import { listenSettings, saveSettings } from "~/utils/settings/helper";
 
@@ -49,13 +51,19 @@ export function SettingsProvider(props: { children: JSX.Element }) {
 	};
 
 	onMount(() => {
+		let active = true;
 		const unlisten = listenSettings((newSettings) => {
 			setSettings(reconcile(newSettings));
-
-			setLoading(false);
-			setRender(true);
+			void setUiLocale(newSettings.basic.language ?? "auto").finally(() => {
+				if (!active) return;
+				setLoading(false);
+				setRender(true);
+			});
 		});
-		onCleanup(unlisten);
+		onCleanup(() => {
+			active = false;
+			unlisten();
+		});
 	});
 
 	const contextValue: SettingsContextType = {
@@ -72,7 +80,9 @@ export function SettingsProvider(props: { children: JSX.Element }) {
 
 	return (
 		<SettingsContext.Provider value={contextValue}>
-			<Show when={render()}>{props.children}</Show>
+			<Show when={render()}>
+				<For each={[uiLocale()]}>{() => props.children}</For>
+			</Show>
 		</SettingsContext.Provider>
 	);
 }

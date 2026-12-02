@@ -1,2 +1,2 @@
-// v15 stores model IDs together with per-feature generation overrides.
-export const SETTINGS_VERSION = 15;
+// v16 replaces per-model default thinkingBudget with explicit per-model supportedThinkingBudgets.
+export const SETTINGS_VERSION = 16;

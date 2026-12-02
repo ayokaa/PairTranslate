@@ -522,13 +522,18 @@ test("an uncovered sibling path does not inherit the saved template cooldown", a
 	expect(sentRequests).toHaveLength(2);
 });
 
-test("automatic cooldown keys share equal effective effort and isolate explicit off", async () => {
+test("automatic cooldown keys share equal effective effort and isolate different supported levels", async () => {
 	settings.webAdaptation.autoEnabled = true;
 	settings.services.provider = {
 		type: "llm",
 		name: "Test",
 		apiSpec: "openai",
-		models: { [modelId]: { name: "Test", thinkingBudget: "high" } },
+		models: {
+			[modelId]: {
+				name: "Test",
+				supportedThinkingBudgets: ["off", "high"],
+			},
+		},
 	};
 	modelOutput = JSON.stringify({
 		roots: [],
@@ -537,14 +542,17 @@ test("automatic cooldown keys share equal effective effort and isolate explicit 
 		promoteTags: [],
 	});
 	await runWebAdaptation("automatic");
-	settings.webAdaptation.model = { modelId, thinkingBudget: "high" };
-	await runWebAdaptation("automatic");
 	settings.webAdaptation.model = { modelId, thinkingBudget: "off" };
+	await runWebAdaptation("automatic");
+	settings.webAdaptation.model = { modelId, thinkingBudget: "high" };
 	await runWebAdaptation("automatic");
 	expect(reservedKeys).toHaveLength(3);
 	expect(reservedKeys[0]).toBe(reservedKeys[1]);
 	expect(reservedKeys[2]).not.toBe(reservedKeys[0]);
-	expect(sentRequests.at(-1)).toMatchObject({ modelId, thinkingBudget: "off" });
+	expect(sentRequests.at(-1)).toMatchObject({
+		modelId,
+		thinkingBudget: "high",
+	});
 });
 
 test("a valid empty suggestion is unchanged and completes its reservation", async () => {

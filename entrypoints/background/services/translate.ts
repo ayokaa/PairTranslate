@@ -22,6 +22,7 @@ import type {
 } from "~/utils/llm";
 import { createLLMClient } from "~/utils/llm";
 import { appendReasoningContent } from "~/utils/llm/reasoning";
+import type { ThinkingBudget } from "~/utils/llm/thinking";
 import { createThinkingFilter } from "~/utils/llm/thinking-filter";
 import {
 	alignSegments,
@@ -52,6 +53,7 @@ import {
 	type ResolvedLLMModel,
 	resolveLLMModel,
 	resolveQueueSettings,
+	resolveThinkingBudget,
 } from "~/utils/settings/services";
 import { createLRUStorage } from "~/utils/storage";
 import { estimateTokens } from "~/utils/token-estimate";
@@ -186,13 +188,14 @@ const isStructuredOutput = (
 const createChatRequest = (
 	model: LLMModelSettings,
 	messages: ChatRequest["messages"],
+	thinkingBudget: ThinkingBudget | undefined,
 	overrides?: Partial<Pick<ChatRequest, "stream">>,
 ): ChatRequest => ({
 	model: model.name,
 	messages,
 	temperature: model.temperature,
 	maxTokens: model.maxOutputTokens,
-	thinkingBudget: model.thinkingBudget,
+	thinkingBudget,
 	extraBody: model.extraBody,
 	...overrides,
 });
@@ -307,17 +310,21 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		return service;
 	};
 
+	type ResolvedLLMTarget = ResolvedLLMModel & {
+		thinkingBudget?: ThinkingBudget;
+	};
+
 	type ServiceTarget =
 		| {
 				kind: "traditional";
 				service: Extract<ServiceSettings, { type: "traditional" }>;
 		  }
-		| ({ kind: "llm" } & ResolvedLLMModel);
+		| ({ kind: "llm" } & ResolvedLLMTarget);
 
 	// modelId may be a traditional service UUID or an LLM model UUID.
 	const resolveTarget = (
 		modelId: string,
-		thinkingBudget?: LLMModelSettings["thinkingBudget"],
+		thinkingBudget?: ThinkingBudget,
 	): ServiceTarget => {
 		const direct = settings.services[modelId];
 		if (direct?.type === "traditional") {
@@ -328,10 +335,10 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			return {
 				kind: "llm",
 				...resolved,
-				model: {
-					...resolved.model,
-					thinkingBudget: thinkingBudget ?? resolved.model.thinkingBudget,
-				},
+				thinkingBudget: resolveThinkingBudget(settings.services, {
+					modelId,
+					thinkingBudget,
+				}),
 			};
 		}
 		throw createTranslateError(
@@ -493,7 +500,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 	};
 
 	const runLLMSteps = async (
-		target: ResolvedLLMModel,
+		target: ResolvedLLMTarget,
 		prompt: CompiledPrompt,
 		textPayload: TranslatePayload,
 		ctx: TranslateContext,
@@ -538,6 +545,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			const request = createChatRequest(
 				model,
 				snapshotConversation(conversation),
+				target.thinkingBudget,
 			);
 			const latestMessage = conversation.at(-1);
 			traceLlms("request", {
@@ -626,7 +634,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 	};
 
 	const runLLMStream = (
-		target: ResolvedLLMModel,
+		target: ResolvedLLMTarget,
 		prompt: CompiledPrompt,
 		textPayload: TranslatePayload,
 		ctx: TranslateContext,
@@ -667,6 +675,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				const request = createChatRequest(
 					model,
 					snapshotConversation(conversation),
+					target.thinkingBudget,
 				);
 				const latestMessage = conversation.at(-1);
 				traceLlms("request", {
@@ -733,6 +742,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			const request = createChatRequest(
 				model,
 				snapshotConversation(conversation),
+				target.thinkingBudget,
 				{ stream: true },
 			);
 			const latestPrompt = conversation.at(-1);
@@ -987,7 +997,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						ctx,
 						effectiveSrcLang,
 						options.dstLang,
-						target.kind === "llm" ? target.model.thinkingBudget : undefined,
+						target.kind === "llm" ? target.thinkingBudget : undefined,
 					),
 				),
 			);
@@ -1033,7 +1043,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				ctx,
 				effectiveSrcLang,
 				options.dstLang,
-				target.kind === "llm" ? target.model.thinkingBudget : undefined,
+				target.kind === "llm" ? target.thinkingBudget : undefined,
 			);
 			if (options.cleanCache) await resultCache.del(cacheKey);
 			else cached = await getCacheEntry(cacheKey);
@@ -1483,7 +1493,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					ctx,
 					effectiveSrcLang,
 					options.dstLang,
-					target.kind === "llm" ? target.model.thinkingBudget : undefined,
+					target.kind === "llm" ? target.thinkingBudget : undefined,
 				);
 				if (options.cleanCache) {
 					await resultCache.del(cacheKey);

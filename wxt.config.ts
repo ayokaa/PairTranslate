@@ -31,7 +31,12 @@ export default defineConfig({
 		},
 		web_accessible_resources: [
 			{
-				resources: ["katex/*", "icons/*", "iframe.html"],
+				resources: [
+					"katex/*",
+					"icons/*",
+					"iframe.html",
+					"_locales/*/messages.json",
+				],
 				matches: ["<all_urls>"],
 			},
 		],

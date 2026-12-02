@@ -1,22 +1,114 @@
 import { trackStore } from "@solid-primitives/deep";
 import { Box, Highlighter, TextAlignStart } from "lucide-solid";
-import { createMemo, For } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { reconcile, unwrap } from "solid-js/store";
 import { Card } from "~/components/Card";
 import { ButtonGroup } from "~/components/settings/ButtonGroup";
+import { thinkingBudgetOptions } from "~/components/settings/ModelSelectionFields";
 import { TranslationStyleControls } from "~/components/settings/TranslationStyleControls";
 import { useSettings } from "~/hooks/settings";
 import { t } from "~/utils/i18n";
+import type { ThinkingBudget } from "~/utils/llm/thinking";
 import {
 	getDefaultModifierKey,
 	getModifierOptions,
 	type SelectionTranslateModifier,
 } from "~/utils/modifier";
-import { withModelId } from "~/utils/settings/model-selection";
+import type { ServicesSettings } from "~/utils/settings/def";
+import type { ModelSelectionSettings } from "~/utils/settings/model-selection";
 import {
+	getSupportedThinkingBudgets,
+	resolveLLMModel,
+	resolveThinkingBudget,
 	selectLLMModelOptions,
+	selectModelSelection,
+	selectModelThinkingBudget,
 	selectServicesByType,
 } from "~/utils/settings/services";
+
+interface PopupModelFieldProps {
+	label: string;
+	options: Array<{ value: string; label: string; disabled?: boolean }>;
+	value: ModelSelectionSettings | undefined;
+	services: ServicesSettings;
+	onChange: (value: ModelSelectionSettings | undefined) => void;
+}
+
+const PopupModelField = (props: PopupModelFieldProps) => {
+	const supportedLevels = createMemo(() => {
+		trackStore(props.services);
+		return getSupportedThinkingBudgets(
+			resolveLLMModel(props.services, props.value?.modelId)?.model,
+		);
+	});
+	const effectiveThinkingBudget = createMemo(() => {
+		trackStore(props.services);
+		return resolveThinkingBudget(props.services, props.value);
+	});
+
+	return (
+		<div class="flex flex-col gap-1.5">
+			<label class="flex flex-col gap-1">
+				<span class="text-xs text-base-content/70">{props.label}</span>
+				<select
+					class="select select-sm w-full"
+					on:change={(e) => {
+						const modelId = e.currentTarget.value || undefined;
+						props.onChange(
+							selectModelSelection(
+								unwrap(props.services),
+								props.value,
+								modelId,
+							),
+						);
+					}}
+				>
+					<option disabled>{props.label}</option>
+					<For each={props.options}>
+						{(option) => (
+							<option
+								value={option.value}
+								selected={option.value === (props.value?.modelId ?? "")}
+							>
+								{option.label}
+							</option>
+						)}
+					</For>
+				</select>
+			</label>
+			<Show when={supportedLevels().length > 0}>
+				<label class="flex items-center justify-between gap-2 pl-1">
+					<span class="text-xs text-base-content/60">
+						{t("settings.modelSelection.thinkingBudget")}
+					</span>
+					<select
+						class="select select-xs w-32 shrink-0"
+						value={effectiveThinkingBudget() ?? supportedLevels()[0] ?? ""}
+						on:change={(e) => {
+							const value = e.currentTarget.value as ThinkingBudget;
+							if (!value) return;
+							props.onChange(selectModelThinkingBudget(props.value, value));
+						}}
+					>
+						<For each={thinkingBudgetOptions(supportedLevels())}>
+							{(option) => (
+								<option
+									value={option.value}
+									selected={
+										option.value ===
+										(effectiveThinkingBudget() ?? supportedLevels()[0])
+									}
+								>
+									{option.label}
+								</option>
+							)}
+						</For>
+					</select>
+				</label>
+			</Show>
+		</div>
+	);
+};
 
 export default () => {
 	const { settings, setSettings } = useSettings();
@@ -68,108 +160,33 @@ export default () => {
 						{t("settings.translation.modelSettings")}
 					</Card.Title>
 					<div class="flex flex-col gap-3">
-						<label class="flex flex-col gap-1">
-							<span class="text-xs text-base-content/70">
-								{t("settings.translation.inTextTranslateModel")}
-							</span>
-							<select
-								class="select select-sm w-full"
-								on:change={(e) => {
-									setSettings(
-										"translate",
-										"inTextTranslateModel",
-										withModelId(
-											settings.translate.inTextTranslateModel,
-											e.target.value || undefined,
-										),
-									);
-								}}
-							>
-								<option disabled>
-									{t("settings.translation.inTextTranslateModel")}
-								</option>
-								<For each={modelList()}>
-									{(option) => (
-										<option
-											value={option.value}
-											selected={
-												option.value ===
-												settings.translate.inTextTranslateModel?.modelId
-											}
-										>
-											{option.label}
-										</option>
-									)}
-								</For>
-							</select>
-						</label>
-						<label class="flex flex-col gap-1">
-							<span class="text-xs text-base-content/70">
-								{t("settings.translation.floatingTranslateModel")}
-							</span>
-							<select
-								class="select select-sm w-full"
-								on:change={(e) =>
-									setSettings(
-										"translate",
-										"floatingTranslateModel",
-										withModelId(
-											settings.translate.floatingTranslateModel,
-											e.target.value || undefined,
-										),
-									)
-								}
-							>
-								<option disabled>
-									{t("settings.translation.floatingTranslateModel")}
-								</option>
-								<For each={modelList()}>
-									{(option) => (
-										<option
-											value={option.value}
-											selected={
-												option.value ===
-												settings.translate.floatingTranslateModel?.modelId
-											}
-										>
-											{option.label}
-										</option>
-									)}
-								</For>
-							</select>
-						</label>
-						<label class="flex flex-col gap-1">
-							<span class="text-xs text-base-content/70">
-								{t("settings.summary.summaryModel")}
-							</span>
-							<select
-								class="select select-sm w-full"
-								on:change={(e) =>
-									setSettings(
-										"summary",
-										"summaryModel",
-										withModelId(
-											settings.summary.summaryModel,
-											e.target.value || undefined,
-										),
-									)
-								}
-							>
-								<option disabled>{t("settings.summary.summaryModel")}</option>
-								<For each={llmModelList()}>
-									{(option) => (
-										<option
-											value={option.value}
-											selected={
-												option.value === settings.summary.summaryModel?.modelId
-											}
-										>
-											{option.label}
-										</option>
-									)}
-								</For>
-							</select>
-						</label>
+						<PopupModelField
+							label={t("settings.translation.inTextTranslateModel")}
+							options={modelList()}
+							value={settings.translate.inTextTranslateModel}
+							services={settings.services}
+							onChange={(value) =>
+								setSettings("translate", "inTextTranslateModel", value)
+							}
+						/>
+						<PopupModelField
+							label={t("settings.translation.floatingTranslateModel")}
+							options={modelList()}
+							value={settings.translate.floatingTranslateModel}
+							services={settings.services}
+							onChange={(value) =>
+								setSettings("translate", "floatingTranslateModel", value)
+							}
+						/>
+						<PopupModelField
+							label={t("settings.summary.summaryModel")}
+							options={llmModelList()}
+							value={settings.summary.summaryModel}
+							services={settings.services}
+							onChange={(value) =>
+								setSettings("summary", "summaryModel", value)
+							}
+						/>
 					</div>
 				</Card.Body>
 			</Card.Root>
