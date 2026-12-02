@@ -147,7 +147,7 @@ export default () => {
 
 		return options;
 	});
-	const modifierOptions = getModifierOptions();
+	const modifierOptions = () => getModifierOptions();
 	const selectionModifier = () =>
 		settings.basic.selectionTranslateModifier ?? getDefaultModifierKey();
 
@@ -285,7 +285,7 @@ export default () => {
 										)
 									}
 								>
-									<For each={modifierOptions}>
+									<For each={modifierOptions()}>
 										{(option) => (
 											<option value={option.value}>{option.label}</option>
 										)}

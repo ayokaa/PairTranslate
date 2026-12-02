@@ -14,7 +14,14 @@ import {
 	Thermometer,
 	Trash2,
 } from "lucide-solid";
-import { createEffect, createSignal, For, on, Show } from "solid-js";
+import {
+	createEffect,
+	createMemo,
+	createSignal,
+	For,
+	on,
+	Show,
+} from "solid-js";
 import { v4 as uuidv4 } from "uuid";
 import z from "zod";
 import { Button } from "~/components/Button";
@@ -33,7 +40,7 @@ import {
 	LLMServiceSettings,
 	type QueueControlSettings,
 } from "~/utils/settings/def";
-import { LLMServiceTemplates } from "~/utils/settings/default";
+import { getLLMServiceTemplates } from "~/utils/settings/default";
 import { QueueOverrideFields } from "../components/QueueOverrideFields";
 
 type LLMService = z.infer<typeof LLMServiceSettings>;
@@ -99,9 +106,11 @@ export default (props: LLMModalProps) => {
 		}),
 	);
 
+	const serviceTemplates = createMemo(() => getLLMServiceTemplates());
+
 	const handleTemplateChange = (templateName: string) => {
 		setSelectedTemplate(templateName);
-		const template = LLMServiceTemplates.find((t) => t.name === templateName);
+		const template = serviceTemplates().find((t) => t.name === templateName);
 		if (template && template.type === "llm") {
 			setFormData({
 				...formData(),
@@ -302,9 +311,11 @@ export default (props: LLMModalProps) => {
 							onChange={(e) => handleTemplateChange(e.target.value)}
 						>
 							<option value="">{t("settings.llmModal.customService")}</option>
-							{LLMServiceTemplates.map((template) => (
-								<option value={template.name}>{template.name}</option>
-							))}
+							<For each={serviceTemplates()}>
+								{(template) => (
+									<option value={template.name}>{template.name}</option>
+								)}
+							</For>
 						</select>
 					</div>
 

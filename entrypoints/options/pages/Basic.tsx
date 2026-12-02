@@ -61,7 +61,7 @@ export default (props: { navId: string }) => {
 
 		window.open(targetUrl, "_blank", "noopener,noreferrer");
 	};
-	const modifierOptions = getModifierOptions();
+	const modifierOptions = () => getModifierOptions();
 	const selectionModifier = () =>
 		settings.basic.selectionTranslateModifier ?? getDefaultModifierKey();
 
@@ -276,7 +276,7 @@ export default (props: { navId: string }) => {
 										)
 									}
 								>
-									<For each={modifierOptions}>
+									<For each={modifierOptions()}>
 										{(option) => (
 											<option value={option.value}>{option.label}</option>
 										)}

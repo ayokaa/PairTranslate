@@ -261,124 +261,126 @@ export function getBrowserTargetLanguage(): string {
 	return getTargetLanguage();
 }
 
-export const LLMServiceTemplates = [
-	{
-		type: "llm" as const,
-		name: t("templates.llm.openai"),
-		baseUrl: "https://api.openai.com/v1",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.azureOpenai"),
-		baseUrl: "https://{your-resource-name}.openai.azure.com",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.anthropic"),
-		baseUrl: "https://api.anthropic.com",
-		apiSpec: "anthropic" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.googleGemini"),
-		baseUrl: "https://generativelanguage.googleapis.com",
-		apiSpec: "google" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.lmStudio"),
-		baseUrl: "http://localhost:1234/v1",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.ollama"),
-		baseUrl: "http://localhost:11434",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.openRouter"),
-		baseUrl: "https://openrouter.ai/api/v1",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.cohere"),
-		baseUrl: "https://api.cohere.com",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.huggingFaceInference"),
-		baseUrl: "https://api-inference.huggingface.co",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.ai21Labs"),
-		baseUrl: "https://api.ai21.com/studio/v1",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.minimax"),
-		baseUrl: "https://api.minimaxi.com/v1",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.mistral"),
-		baseUrl: "https://api.mistral.ai",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.stabilityAI"),
-		baseUrl: "https://api.stability.ai",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.replicate"),
-		baseUrl: "https://api.replicate.com",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.alephAlpha"),
-		baseUrl: "https://api.aleph-alpha.com",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.glm"),
-		baseUrl: "https://open.bigmodel.cn/api/paas/v4",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.deepseek"),
-		baseUrl: "https://api.deepseek.com",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.siliconFlow"),
-		baseUrl: "https://api.siliconflow.cn/v1",
-		apiSpec: "openai" as const,
-	},
-	{
-		type: "llm" as const,
-		name: t("templates.llm.other"),
-		baseUrl: "",
-		apiSpec: "openai" as const,
-	},
-] satisfies Array<
-	Pick<
-		Extract<s.ServiceSettings, { type: "llm" }>,
-		"type" | "name" | "baseUrl" | "apiSpec"
-	>
+export type LLMServiceTemplate = Pick<
+	Extract<s.ServiceSettings, { type: "llm" }>,
+	"type" | "name" | "baseUrl" | "apiSpec"
 >;
+
+export function getLLMServiceTemplates(): LLMServiceTemplate[] {
+	return [
+		{
+			type: "llm",
+			name: t("templates.llm.openai"),
+			baseUrl: "https://api.openai.com/v1",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.azureOpenai"),
+			baseUrl: "https://{your-resource-name}.openai.azure.com",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.anthropic"),
+			baseUrl: "https://api.anthropic.com",
+			apiSpec: "anthropic",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.googleGemini"),
+			baseUrl: "https://generativelanguage.googleapis.com",
+			apiSpec: "google",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.lmStudio"),
+			baseUrl: "http://localhost:1234/v1",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.ollama"),
+			baseUrl: "http://localhost:11434",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.openRouter"),
+			baseUrl: "https://openrouter.ai/api/v1",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.cohere"),
+			baseUrl: "https://api.cohere.com",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.huggingFaceInference"),
+			baseUrl: "https://api-inference.huggingface.co",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.ai21Labs"),
+			baseUrl: "https://api.ai21.com/studio/v1",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.minimax"),
+			baseUrl: "https://api.minimaxi.com/v1",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.mistral"),
+			baseUrl: "https://api.mistral.ai",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.stabilityAI"),
+			baseUrl: "https://api.stability.ai",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.replicate"),
+			baseUrl: "https://api.replicate.com",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.alephAlpha"),
+			baseUrl: "https://api.aleph-alpha.com",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.glm"),
+			baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.deepseek"),
+			baseUrl: "https://api.deepseek.com",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.siliconFlow"),
+			baseUrl: "https://api.siliconflow.cn/v1",
+			apiSpec: "openai",
+		},
+		{
+			type: "llm",
+			name: t("templates.llm.other"),
+			baseUrl: "",
+			apiSpec: "openai",
+		},
+	];
+}
