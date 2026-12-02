@@ -20,7 +20,13 @@ import { useWebsiteRule } from "~/hooks/website-rule";
 import { DATA_TRANSLATION_TEXT, PROMPT_ID } from "~/utils/constants";
 import { copyToClipboard } from "~/utils/copy";
 import { t } from "~/utils/i18n";
-import { getMarkdownFromSection } from "~/utils/markdown";
+import {
+	getTokenizedMarkdownFromSection,
+	type InlineTokenMap,
+	restoreInlineMarkdown,
+	restoreInlineTokens,
+	validateInlineTokens,
+} from "~/utils/markdown";
 import { getPageContext } from "~/utils/page-context";
 import type { DOMSection } from "~/utils/parser/types";
 import { resolveQueueSettings } from "~/utils/settings/services";
@@ -104,11 +110,13 @@ export const BatchInTextTranslation = (props: BatchProps) => {
 						let last = prev.length; // Force a new batch
 						for (const section of currentSections) {
 							const batchId = batchIds.get(section);
-							const current: SectionTextPair = [
-								section,
-								getMarkdownFromSection(section),
-							];
 							if (batchId === undefined) {
+								const extracted = getTokenizedMarkdownFromSection(section);
+								const current: SectionTextPair = [
+									section,
+									extracted.text,
+									extracted.tokens,
+								];
 								const lastBatch = prev[last];
 								if (lastBatch !== undefined) {
 									const estimatedTokens = estimateTokens([
@@ -128,8 +136,6 @@ export const BatchInTextTranslation = (props: BatchProps) => {
 									prev.push([current]);
 								}
 								batchIds.set(section, last);
-							} else {
-								// Element already has a batch, do nothing.
 							}
 						}
 
@@ -222,6 +228,14 @@ export const BatchRender = (props: BatchRenderProps) => {
 			page: getPageContext(),
 			pageContext: props.pageContext.text(),
 		}),
+		validateOutput: (source, output, index) => {
+			const errorKey = validateInlineTokens(
+				source,
+				output,
+				members[index]?.[2],
+			);
+			return errorKey ? t(errorKey) : undefined;
+		},
 	});
 
 	if (props.onSettled) {
@@ -257,6 +271,7 @@ export const BatchRender = (props: BatchRenderProps) => {
 						error={item.error?.message}
 						section={members[index()][0]}
 						source={members[index()][1]}
+						tokens={members[index()][2]}
 						hideOriginal={hideOriginal()}
 						showLanguageIcon={showLanguageIcon()}
 						showTranslationActions={showTranslationActions()}
@@ -283,6 +298,7 @@ interface TranslationRenderProps {
 	error?: string;
 	hideOriginal: boolean;
 	section: DOMSection;
+	tokens?: InlineTokenMap;
 	showLanguageIcon: boolean;
 	showTranslationActions: boolean;
 	onRetry?: () => void;
@@ -297,7 +313,11 @@ export const TranslationRender = (props: TranslationRenderProps) => {
 			props.text &&
 			props.source
 		) {
-			recordTranslationObservation(props.section, props.source, props.text);
+			recordTranslationObservation(
+				props.section,
+				restoreInlineTokens(props.source, props.tokens),
+				restoreInlineTokens(props.text, props.tokens),
+			);
 			return;
 		}
 		// A settled failure or skip invalidates the pair previously observed for
@@ -378,7 +398,7 @@ export const TranslationRender = (props: TranslationRenderProps) => {
 					onClose={closeTooltip}
 					onCopyMarkdown={() => {
 						if (props.text) {
-							copyToClipboard(props.text);
+							copyToClipboard(restoreInlineMarkdown(props.text, props.tokens));
 						}
 						closeTooltip();
 					}}
@@ -425,7 +445,7 @@ export const TranslationRender = (props: TranslationRenderProps) => {
 				</Show>
 				{!props.loading && !props.error && (
 					<span {...{ [DATA_TRANSLATION_TEXT]: "" }}>
-						<Md text={props.text || ""} />
+						<Md text={props.text || ""} tokens={props.tokens} />
 					</span>
 				)}
 			</TranslateNodePortal>

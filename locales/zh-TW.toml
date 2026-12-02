@@ -700,6 +700,9 @@ invalidSchema = "架構必須是有效的 JSON。"
 invalidRegex = "需要正則表達式模式。"
 
 [errors]
+inlinePlaceholderUnknown = "譯文新增了未知的行內預留位置。"
+inlinePlaceholderDuplicate = "譯文重複了行內預留位置。"
+inlinePlaceholderMissing = "譯文遺漏了行內預留位置。"
 modelNotFound = "設置中未找到 ID 為 '$1' 的模型"
 missingApiSpec = "模型 '$1' 缺少 API 規範"
 invalidModelId = "模型 ID 是必需的"

@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import "./test/dom-setup";
-import { getMarkdownFromNode } from "./markdown";
+import {
+	getMarkdownFromNode,
+	getMarkdownFromSection,
+	getTokenizedMarkdownFromSection,
+	restoreInlineMarkdown,
+	restoreInlineTokens,
+	validateInlineTokens,
+} from "./markdown";
 
 const build = (html: string): HTMLElement => {
 	const container = document.createElement("div");
@@ -53,5 +60,112 @@ describe("markdown conversion of links", () => {
 		const md = getMarkdownFromNode(el);
 		expect(md).toContain("an anchor point here");
 		expect(md).not.toContain("](");
+	});
+});
+
+describe("inline token extraction", () => {
+	const sectionOf = (element: Element): [Node, Node] => [element, element];
+
+	test("replaces atomic inline elements with placeholders", () => {
+		const el = build(
+			'<p>A <code>Ride</code> and a note<sup><a href="#fn">1</a></sup>.</p>',
+		);
+		const p = el.firstElementChild as HTMLElement;
+		const { text, tokens } = getTokenizedMarkdownFromSection(sectionOf(p));
+
+		expect(text).toContain("[[PT0]]");
+		expect(text).toContain("[[PT1]]");
+		expect(text).not.toContain("`Ride`");
+		expect(tokens.get("[[PT0]]")?.textContent).toBe("Ride");
+		expect(tokens.get("[[PT1]]")?.textContent).toBe("1");
+		expect(restoreInlineTokens(text, tokens)).toContain("A Ride and a note1.");
+		expect(restoreInlineMarkdown(text, tokens)).toContain(
+			"A `Ride` and a note1.",
+		);
+		expect(validateInlineTokens(text, text, tokens)).toBeUndefined();
+	});
+
+	test("plain extraction keeps the existing Markdown behavior", () => {
+		const el = build("<p>A <code>Ride</code>.</p>");
+		const p = el.firstElementChild as HTMLElement;
+
+		expect(getMarkdownFromSection(sectionOf(p))).toContain("`Ride`");
+	});
+
+	test("does not tokenize code fences", () => {
+		const el = build(
+			'<div><p>before</p><pre><code class="language-js">const x = 1;</code></pre></div>',
+		);
+		const div = el.firstElementChild as HTMLElement;
+		const { text, tokens } = getTokenizedMarkdownFromSection(sectionOf(div));
+
+		expect(tokens.size).toBe(0);
+		expect(text).toContain("```js");
+		expect(text).toContain("const x = 1;");
+	});
+
+	test("tokenizes atomic elements nested in links and emphasis", () => {
+		const el = build(
+			'<p><em>use <code>x</code></em> and <a href="https://example.com">read <kbd>K</kbd></a></p>',
+		);
+		const p = el.firstElementChild as HTMLElement;
+		const { text, tokens } = getTokenizedMarkdownFromSection(sectionOf(p));
+
+		expect(text).toContain("*use [[PT0]]*");
+		expect(text).toContain("[read [[PT1]]](https://example.com)");
+		expect(tokens.get("[[PT0]]")?.textContent).toBe("x");
+		expect(tokens.get("[[PT1]]")?.textContent).toBe("K");
+	});
+
+	test("tokenizes anchor-wrapped footnote references", () => {
+		const el = build(
+			'<p>text<a class="footnote-ref" href="#fn1" role="doc-noteref"><sup>1</sup></a>.</p>',
+		);
+		const p = el.firstElementChild as HTMLElement;
+		const { text, tokens } = getTokenizedMarkdownFromSection(sectionOf(p));
+
+		expect(text).toContain("[[PT0]]");
+		expect(tokens.get("[[PT0]]")?.tagName).toBe("A");
+	});
+
+	test("leaves prose inside footnote references available for translation", () => {
+		const el = build(
+			'<p>related to <a role="doc-noteref" href="#1-note">processing orders</a>.</p>',
+		);
+		const { text, tokens } = getTokenizedMarkdownFromSection(sectionOf(el));
+
+		expect(text.trim()).toBe("related to processing orders.");
+		expect(tokens.size).toBe(0);
+	});
+
+	test("reserves literal placeholders even when split across DOM nodes", () => {
+		const el = build(
+			"<p>Use [[<span>PT0</span>]] and [[PT1]] with <code>x</code>.</p>",
+		);
+		const { text, tokens } = getTokenizedMarkdownFromSection(sectionOf(el));
+		const output = "将 [[PT0]] 和 [[PT1]] 与 [[PT2]] 一起使用。";
+
+		expect(text.trim()).toBe("Use [[PT0]] and [[PT1]] with [[PT2]].");
+		expect(validateInlineTokens(text, output, tokens)).toBeUndefined();
+		expect(restoreInlineTokens(output, tokens)).toBe(
+			"将 [[PT0]] 和 [[PT1]] 与 x 一起使用。",
+		);
+	});
+
+	test("rejects a translation that loses or duplicates placeholders", () => {
+		const el = build("<p><code>x</code></p>");
+		const p = el.firstElementChild as HTMLElement;
+		const { text, tokens } = getTokenizedMarkdownFromSection(sectionOf(p));
+
+		expect(validateInlineTokens(text, "[[PT0]]", tokens)).toBeUndefined();
+		expect(validateInlineTokens(text, "x", tokens)).toBe(
+			"errors.inlinePlaceholderMissing",
+		);
+		expect(validateInlineTokens(text, "[[PT0]] [[PT0]]", tokens)).toBe(
+			"errors.inlinePlaceholderDuplicate",
+		);
+		expect(validateInlineTokens(text, "[[PT9]]", tokens)).toBe(
+			"errors.inlinePlaceholderUnknown",
+		);
 	});
 });

@@ -699,6 +699,9 @@ invalidSchema = "架构必须是有效的 JSON。"
 invalidRegex = "需要正则表达式模式。"
 
 [errors]
+inlinePlaceholderUnknown = "译文添加了未知的行内占位符。"
+inlinePlaceholderDuplicate = "译文重复了行内占位符。"
+inlinePlaceholderMissing = "译文遗漏了行内占位符。"
 modelNotFound = "设置中未找到 ID 为 '$1' 的模型"
 missingApiSpec = "模型 '$1' 缺少 API 规范"
 invalidModelId = "模型 ID 是必需的"

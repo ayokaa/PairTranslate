@@ -20,6 +20,7 @@ web-ext.config.ts
 !.vscode/extensions.json
 .idea
 .qoder
+.commandcode/
 .DS_Store
 *.suo
 *.ntvs*

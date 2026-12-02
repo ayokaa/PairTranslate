@@ -698,6 +698,9 @@ invalidRegex = "Regex-Muster ist erforderlich."
 # Error Messages
 
 [errors]
+inlinePlaceholderUnknown = "Die Übersetzung hat einen unbekannten Inline-Platzhalter hinzugefügt."
+inlinePlaceholderDuplicate = "Die Übersetzung hat einen Inline-Platzhalter dupliziert."
+inlinePlaceholderMissing = "Die Übersetzung hat einen Inline-Platzhalter ausgelassen."
 modelNotFound = "Modell mit ID '$1' nicht in Einstellungen gefunden"
 missingApiSpec = "Modell '$1' hat keine API-Spezifikation"
 invalidModelId = "Modell-ID ist erforderlich"

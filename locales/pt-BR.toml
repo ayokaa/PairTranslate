@@ -698,6 +698,9 @@ invalidSchema = "O esquema deve ser um JSON válido."
 invalidRegex = "Padrão regex é obrigatório."
 
 [errors]
+inlinePlaceholderUnknown = "A tradução adicionou um marcador em linha desconhecido."
+inlinePlaceholderDuplicate = "A tradução duplicou um marcador em linha."
+inlinePlaceholderMissing = "A tradução omitiu um marcador em linha."
 modelNotFound = "Modelo com ID '$1' não encontrado nas configurações"
 missingApiSpec = "Modelo '$1' não tem especificação de API"
 invalidModelId = "ID do modelo é obrigatório"

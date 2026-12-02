@@ -698,6 +698,9 @@ invalidSchema = "스키마는 유효한 JSON이어야 합니다."
 invalidRegex = "정규식 패턴이 필요합니다."
 
 [errors]
+inlinePlaceholderUnknown = "번역에 알 수 없는 인라인 자리표시자가 추가되었습니다."
+inlinePlaceholderDuplicate = "번역에 인라인 자리표시자가 중복되었습니다."
+inlinePlaceholderMissing = "번역에서 인라인 자리표시자가 누락되었습니다."
 modelNotFound = "설정에서 ID '$1' 모델을 찾을 수 없습니다"
 missingApiSpec = "모델 '$1'에 API 사양이 누락되었습니다"
 invalidModelId = "모델 ID가 필요합니다"
