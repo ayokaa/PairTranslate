@@ -3,6 +3,7 @@ import { OPEN_TRANSLATOR_POPUP_COMMAND } from "@/utils/constants";
 import { WXT_TRANSPORTATION_NAME } from "~/utils/constants";
 import { type AllServices, type Server, setupWxtServer } from "~/utils/rpc";
 import { initializeSettings } from "~/utils/settings/init";
+import { isFrameSummaryMessage } from "~/utils/summary/frame";
 import { openTranslatorPopup } from "~/utils/translator-window";
 import { FrameTranslationRelay } from "./frame-translation";
 import { createDictionaryService } from "./services/dictionary";
@@ -67,14 +68,27 @@ export default defineBackground(() => {
 
 	// If there is no active session, background scripts will be killed.
 	// So we should check if the RPC is ready before responding.
-	browser.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-		(async () => {
-			if (msg === "ping") {
-				await initialize();
-				sendResponse("pong");
-			}
-		})();
-
+	browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+		if (msg === "ping") {
+			void initialize().then(() => sendResponse("pong"));
+			return true;
+		}
+		const tabId = sender.tab?.id;
+		if (
+			!isFrameSummaryMessage(msg) ||
+			sender.frameId !== 0 ||
+			tabId === undefined
+		)
+			return;
+		const frameId = frameTranslationRelay.findSummaryFrame(tabId, msg.url);
+		if (frameId === undefined) {
+			sendResponse(null);
+			return;
+		}
+		void browser.tabs.sendMessage(tabId, msg, { frameId }).then(
+			(result) => sendResponse(result),
+			() => sendResponse(null),
+		);
 		return true;
 	});
 

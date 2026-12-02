@@ -6,10 +6,13 @@ import {
 	INTERACTIVE_SELECTORS,
 } from "~/utils/constants";
 import { createLogger } from "~/utils/rpc/logger";
+import { getSummaryFrameUrl } from "./frame";
 
 const logger = createLogger(import.meta.env.DEV ? "debug" : "error", "Summary");
 
 const MAX_CONTENT_LENGTH = 500_000;
+const MAIN_CONTENT_MIN_LENGTH = 200;
+const SUMMARY_LANDMARKS = 'article, main, [role="main"]';
 
 // `data-pt-translated` marks a section this extension has already served a
 // translation for. The attribute goes on the element that holds the page's own
@@ -39,7 +42,10 @@ const getMainContentElement = (): HTMLElement | null => {
 
 	for (const selector of selectors) {
 		const el = document.querySelector(selector);
-		if (el?.textContent && el.textContent.trim().length > 200) {
+		if (
+			el?.textContent &&
+			el.textContent.trim().length > MAIN_CONTENT_MIN_LENGTH
+		) {
 			return el as HTMLElement;
 		}
 	}
@@ -83,7 +89,7 @@ const isVisible = (el: Element): boolean => {
 
 const walkTextNodes = (
 	root: HTMLElement,
-	onText: (text: string, tagName: string) => void,
+	onText: (text: string, parent: Element | null) => void,
 ): void => {
 	const excluded = new Set(
 		Array.from(root.querySelectorAll(EXCLUDED_FOR_CONTENT.join(", "))),
@@ -131,9 +137,7 @@ const walkTextNodes = (
 	let node: Node | null = walker.nextNode();
 	while (node) {
 		if (node.nodeType === Node.TEXT_NODE) {
-			const parent = node.parentElement;
-			const tagName = parent ? parent.tagName.toUpperCase() : "";
-			onText(node.textContent || "", tagName);
+			onText(node.textContent || "", node.parentElement);
 		}
 		node = walker.nextNode();
 	}
@@ -142,6 +146,7 @@ const walkTextNodes = (
 export interface ExtractedContent {
 	content: string;
 	truncated: boolean;
+	hasBodyText: boolean;
 }
 
 export function extractPageContent(): ExtractedContent {
@@ -149,11 +154,12 @@ export function extractPageContent(): ExtractedContent {
 	logger.debug("Extract root element:", root?.tagName || "null");
 	if (!root) {
 		logger.warn("No root element found");
-		return { content: "", truncated: false };
+		return { content: "", truncated: false, hasBodyText: false };
 	}
 
 	const lines: string[] = [];
 	let currentLine = "";
+	let hasParagraph = false;
 	const blockTags = new Set([
 		"P",
 		"DIV",
@@ -171,9 +177,11 @@ export function extractPageContent(): ExtractedContent {
 		"PRE",
 	]);
 
-	walkTextNodes(root, (text, tagName) => {
+	walkTextNodes(root, (text, parent) => {
 		const trimmed = text.trim();
 		if (!trimmed) return;
+		hasParagraph ||= !!parent?.closest('p, blockquote, [role="paragraph"]');
+		const tagName = parent?.tagName.toUpperCase() ?? "";
 
 		if (tagName.startsWith("H") && tagName.length === 2) {
 			const level = tagName[1];
@@ -219,5 +227,54 @@ export function extractPageContent(): ExtractedContent {
 		);
 	}
 
-	return { content, truncated };
+	return {
+		content,
+		truncated,
+		hasBodyText: hasParagraph || originalLength > MAIN_CONTENT_MIN_LENGTH,
+	};
+}
+
+const EXCLUDED_FRAME_ANCESTORS = [
+	...EXCLUDED_FOR_CONTENT,
+	...INTERACTIVE_SELECTORS,
+	"[hidden]",
+].join(", ");
+
+export function findSummaryFrame(): HTMLIFrameElement | undefined {
+	const frames = Array.from(
+		document.querySelectorAll<HTMLIFrameElement>("iframe[src]"),
+	);
+	const candidates = frames.filter((frame) => {
+		if (
+			!frame.closest(SUMMARY_LANDMARKS) ||
+			frame.closest(EXCLUDED_FRAME_ANCESTORS) ||
+			frame.hasAttribute("srcdoc") ||
+			!getSummaryFrameUrl(frame.src)
+		)
+			return false;
+		const { width, height, top, right, bottom, left } =
+			frame.getBoundingClientRect();
+		if (
+			width <= 0 ||
+			height <= 0 ||
+			right <= 0 ||
+			bottom <= 0 ||
+			left >= window.innerWidth ||
+			top >= window.innerHeight
+		)
+			return false;
+		if (window.getComputedStyle(frame).visibility !== "visible") return false;
+		for (let node: Element | null = frame; node; node = node.parentElement) {
+			if (window.getComputedStyle(node).opacity === "0") return false;
+		}
+		return true;
+	});
+	if (candidates.length !== 1) return;
+	const candidate = candidates[0];
+	const url = getSummaryFrameUrl(candidate.src);
+	return frames.some(
+		(frame) => frame !== candidate && getSummaryFrameUrl(frame.src) === url,
+	)
+		? undefined
+		: candidate;
 }

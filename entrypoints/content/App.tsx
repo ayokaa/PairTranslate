@@ -12,11 +12,13 @@ import ProgressIndicator from "./components/ProgressIndicator";
 import SummaryHost from "./components/SummaryHost";
 import TipRenderer from "./components/TipRenderer";
 import TranslatorHost from "./components/TranslatorHost";
+import { registerEmbeddedSummary } from "./embedded-summary";
 
 const Content = () => {
 	// Media query is not supported in shadow DOM, so manually apply theme class
 	const theme = createTheme();
 	const isTopFrame = window.top === window;
+	if (!isTopFrame && window.parent === window.top) registerEmbeddedSummary();
 	const [frameTranslationEnabled, publishFrameTranslationState] =
 		createFrameTranslationBridge(isTopFrame);
 

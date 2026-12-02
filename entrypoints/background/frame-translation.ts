@@ -4,6 +4,7 @@ import {
 	FRAME_TRANSLATION_PORT_NAME,
 	isFrameTranslationStateMessage,
 } from "~/utils/frame-translation";
+import { getSummaryFrameUrl } from "~/utils/summary/frame";
 
 type TabFrameState = {
 	enabled: boolean;
@@ -13,6 +14,24 @@ type TabFrameState = {
 
 export class FrameTranslationRelay {
 	private readonly tabs = new Map<number, TabFrameState>();
+
+	findSummaryFrame(tabId: number, url: string): number | undefined {
+		const expectedUrl = getSummaryFrameUrl(url);
+		const state = this.tabs.get(tabId);
+		if (!state || !expectedUrl) return;
+
+		const frameIds = new Set<number>();
+		for (const [port, frameId] of state.ports) {
+			const senderUrl = port.sender?.url;
+			if (
+				frameId !== 0 &&
+				senderUrl &&
+				getSummaryFrameUrl(senderUrl) === expectedUrl
+			)
+				frameIds.add(frameId);
+		}
+		return frameIds.size === 1 ? frameIds.values().next().value : undefined;
+	}
 
 	connect = (port: Browser.runtime.Port) => {
 		if (port.name !== FRAME_TRANSLATION_PORT_NAME) return;
