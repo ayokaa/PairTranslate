@@ -56,7 +56,7 @@ export const toTextArray = (text: TranslatePayload): string[] =>
 	Array.isArray(text) ? text : text ? [text] : [];
 
 const INLINE_PLACEHOLDER_RULE =
-	"Opaque placeholders such as `[[PT0]]` are not translatable text. Keep each placeholder exactly once, unchanged and in its original position. Never translate, remove, duplicate, or reorder them.";
+	"Opaque placeholders such as `[[PT0]]` are not translatable text. Preserve every occurrence unchanged and in its original position. Never translate, remove, duplicate, or reorder them.";
 
 function hasInlinePlaceholders(text: unknown): boolean {
 	if (typeof text === "string") return text.includes("[[PT");

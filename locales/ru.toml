@@ -698,6 +698,9 @@ invalidSchema = "Схема должна быть корректным JSON."
 invalidRegex = "Требуется шаблон регулярного выражения."
 
 [errors]
+inlinePlaceholderUnknown = "В перевод добавлен неизвестный встроенный заполнитель."
+inlinePlaceholderDuplicate = "В переводе продублирован встроенный заполнитель."
+inlinePlaceholderMissing = "В переводе пропущен встроенный заполнитель."
 modelNotFound = "Модель с ID '$1' не найдена в параметрах"
 missingApiSpec = "Модель '$1' не имеет спецификации API"
 invalidModelId = "ID модели обязателен"

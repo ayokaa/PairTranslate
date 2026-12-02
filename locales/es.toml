@@ -698,6 +698,9 @@ invalidRegex = "El patrón regex es requerido."
 # Error Messages
 
 [errors]
+inlinePlaceholderUnknown = "La traducción añadió un marcador en línea desconocido."
+inlinePlaceholderDuplicate = "La traducción duplicó un marcador en línea."
+inlinePlaceholderMissing = "La traducción omitió un marcador en línea."
 modelNotFound = "Modelo con ID '$1' no encontrado en la configuración"
 missingApiSpec = "El modelo '$1' no tiene especificación de API"
 invalidModelId = "La ID del modelo es requerida"

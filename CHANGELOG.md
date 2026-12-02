@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Preserve inline code, keyboard/sample/variable text, superscripts, subscripts, and footnote references during in-text translation. These non-translatable inline elements are replaced by opaque placeholders while translating, then the original DOM nodes are cloned back so their markup, classes, and footnote links survive. A response that drops, duplicates, or invents a placeholder is reported as a retryable validation error. Cloned nodes are sanitized by removing active elements, duplicate ids, inline event handlers, and unsafe URL schemes; placeholders wrapped in inline code by the model are recovered during rendering.
+- Preserve inline code, keyboard/sample/variable text, superscripts, subscripts, and footnote markers during in-text translation. Opaque placeholders avoid literal lookalikes in the page, and the original nodes are cloned back to keep markup, classes, and marker links. Footnote links that wrap prose still send the label for translation. Missing, duplicate, or unknown placeholders produce localized retryable errors for translated items. Cloned nodes omit active elements, duplicate IDs, inline event handlers, and unsafe URL schemes. Placeholders wrapped in inline code by the model are recovered during rendering.
 - Keep summary and translation popup gestures attached to the pointer when it crosses an iframe, and stop resizing as soon as the gesture ends.
 - Summarize articles embedded in a visible iframe when the surrounding page has no article text and a single main frame can be identified.
 - Recover settings that mix legacy model IDs with per-feature model selections, preserving existing thinking overrides.

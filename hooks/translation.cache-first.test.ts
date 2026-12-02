@@ -120,6 +120,33 @@ test("same-language batches skip both the cache RPC and context generation", asy
 	expect(unary).not.toHaveBeenCalled();
 });
 
+test("preloaded batch results validate only items that were translated", async () => {
+	const validateOutput = mock(
+		(_source: string, output: string, _index: number) =>
+			output.includes("[[PT0]]") ? undefined : "Missing placeholder",
+	);
+	let result!: ReturnType<typeof createBatchTranslation>;
+	createRoot((dispose) => {
+		disposers.push(dispose);
+		result = createBatchTranslation(() => ["原段落 [[PT0]]", "Other [[PT0]]"], {
+			promptId: PROMPT_ID.batchTranslate,
+			model: () => ({ modelId: "model-1" }),
+			srcLang: () => "auto",
+			dstLang: () => "zh-CN",
+			takeCached: () => ({ output: ["", "另一段"], skipped: [true, false] }),
+			validateOutput,
+		});
+	});
+	await flush();
+
+	const [skipped, failed] = result[0]();
+	expect(skipped.skipped).toBe(true);
+	expect(skipped.error).toBeUndefined();
+	expect(failed.error?.message).toBe("Missing placeholder");
+	expect(validateOutput.mock.calls).toEqual([["Other [[PT0]]", "另一段", 1]]);
+	expect(unary).not.toHaveBeenCalled();
+});
+
 test("retrying a cached batch prepares context and forces a fresh translation", async () => {
 	cachedUnary.mockResolvedValue({
 		output: ["cached translation"],

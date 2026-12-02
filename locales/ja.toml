@@ -698,6 +698,9 @@ invalidSchema = "スキーマは有効な JSON である必要があります。
 invalidRegex = "正規表現パターンが必要です。"
 
 [errors]
+inlinePlaceholderUnknown = "翻訳に不明なインラインプレースホルダーが追加されました。"
+inlinePlaceholderDuplicate = "翻訳にインラインプレースホルダーが重複しています。"
+inlinePlaceholderMissing = "翻訳からインラインプレースホルダーが欠落しています。"
 modelNotFound = "設定にID '$1' のモデルが見つかりません"
 missingApiSpec = "モデル '$1' にAPI仕様がありません"
 invalidModelId = "モデルIDは必須です"

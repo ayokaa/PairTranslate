@@ -71,6 +71,21 @@ test("leaves unknown placeholders visible instead of guessing", () => {
 	expect(host.textContent).toBe("a [[PT9]] b");
 });
 
+test("renders a literal lookalike as text while restoring a generated token", () => {
+	const code = document.createElement("code");
+	code.textContent = "x";
+	const tokens: InlineTokenMap = new Map([["[[PT1]]", code]]);
+
+	dispose = render(
+		() => <Md text="使用 `[[PT0]]` 和 [[PT1]]。" tokens={tokens} />,
+		host,
+	);
+
+	expect(
+		Array.from(host.querySelectorAll("code"), (el) => el.textContent),
+	).toEqual(["[[PT0]]", "x"]);
+});
+
 test("recovers a placeholder wrapped in inline code by the model", () => {
 	const code = document.createElement("code");
 	code.textContent = "Ride";

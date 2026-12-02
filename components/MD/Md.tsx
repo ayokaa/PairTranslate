@@ -12,7 +12,11 @@ import {
 import { createStore, reconcile } from "solid-js/store";
 import { Dynamic } from "solid-js/web";
 import { unified } from "unified";
-import { fixMarkdown, type InlineTokenMap } from "~/utils/markdown";
+import {
+	fixMarkdown,
+	INLINE_TOKEN_PATTERN,
+	type InlineTokenMap,
+} from "~/utils/markdown";
 import NativeMapping from "./Native";
 
 interface Props {
@@ -46,7 +50,10 @@ function renderNode(node: RootContent, tokens?: InlineTokenMap): JSX.Element {
 		case "text":
 			return renderText(node.value, tokens);
 		case "inlineCode":
-			return tokens?.size && node.value.includes("[[PT") ? (
+			return tokens?.size &&
+				Array.from(node.value.matchAll(INLINE_TOKEN_PATTERN)).some(([token]) =>
+					tokens.has(token),
+				) ? (
 				renderText(node.value, tokens)
 			) : (
 				<code>{node.value}</code>
@@ -124,7 +131,7 @@ function renderText(value: string, tokens?: InlineTokenMap): JSX.Element {
 	if (!tokens?.size || !value.includes("[[PT")) return value;
 	const parts: Array<string | Node> = [];
 	let lastIndex = 0;
-	for (const match of value.matchAll(/\[\[PT\d+\]\]/g)) {
+	for (const match of value.matchAll(INLINE_TOKEN_PATTERN)) {
 		const index = match.index ?? 0;
 		if (index > lastIndex) parts.push(value.slice(lastIndex, index));
 		const token = match[0];

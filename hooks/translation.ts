@@ -171,12 +171,8 @@ export function createBatchTranslation(
 			setSkipped(Array.from({ length: len }, () => false));
 		});
 
-	const setResultTexts = (
-		texts: string[],
-		skippedState: TranslationSkipped = false,
-	) =>
+	const setResultTexts = (texts: string[], skippedItems: boolean[]) =>
 		batch(() => {
-			const skippedItems = normalizeSkipped(skippedState, texts.length);
 			setError({ to: texts.length - 1 }, undefined);
 			setTextResult(
 				texts.map((text, index) => (skippedItems[index] ? undefined : text)),
@@ -205,7 +201,11 @@ export function createBatchTranslation(
 		const translated = Array.isArray(normalized.output)
 			? normalized.output
 			: [normalized.output];
-		setResultTexts(translated, normalized.skipped);
+		const skippedItems = normalizeSkipped(
+			normalized.skipped,
+			translated.length,
+		);
+		setResultTexts(translated, skippedItems);
 		if (normalized.errors?.some(Boolean)) {
 			batch(() => {
 				normalized.errors?.forEach((message, index) => {
@@ -222,7 +222,8 @@ export function createBatchTranslation(
 		if (options.validateOutput) {
 			batch(() => {
 				translated.forEach((text, index) => {
-					if (index >= len || normalized.errors?.[index]) return;
+					if (index >= len || skippedItems[index] || normalized.errors?.[index])
+						return;
 					const message = options.validateOutput?.(texts[index], text, index);
 					if (!message) return;
 					setError(

@@ -63,6 +63,7 @@ export const fixMarkdown = (text: string): string => {
 };
 
 export type InlineTokenMap = ReadonlyMap<string, Element>;
+export const INLINE_TOKEN_PATTERN = /\[\[PT\d+\]\]/g;
 
 type MarkdownContext = {
 	tokenFor(element: Element): string;
@@ -83,18 +84,18 @@ const INLINE_TOKEN_TAGS: Record<string, true> = {
 };
 
 /**
- * Pandoc, GitHub, and markdown-it variants wrap the footnote marker in an
- * anchor instead of putting the anchor inside a `sup`. Keep that whole link
- * atomic so its hash target survives.
+ * Some generators wrap a marker in an anchor. Keep marker links atomic and
+ * leave prose links on the usual fragment-link path so their text translates.
  */
-function isFootnoteLink(element: Element): boolean {
+function isFootnoteMarkerLink(element: Element): boolean {
 	if (element.tagName.toLowerCase() !== "a") return false;
 	const href = element.getAttribute("href");
 	if (!href?.startsWith("#")) return false;
 	return (
-		element.hasAttribute("data-footnote-ref") ||
-		element.getAttribute("role") === "doc-noteref" ||
-		element.classList.contains("footnote-ref")
+		(element.hasAttribute("data-footnote-ref") ||
+			element.getAttribute("role") === "doc-noteref" ||
+			element.classList.contains("footnote-ref")) &&
+		!/\p{Letter}/u.test(element.textContent ?? "")
 	);
 }
 
@@ -129,7 +130,10 @@ function* iterateMarkdown(
 		}
 		const tagName = element.tagName.toLowerCase();
 
-		if (context && (INLINE_TOKEN_TAGS[tagName] || isFootnoteLink(element))) {
+		if (
+			context &&
+			(INLINE_TOKEN_TAGS[tagName] || isFootnoteMarkerLink(element))
+		) {
 			yield context.tokenFor(element);
 			return;
 		}
@@ -638,15 +642,31 @@ export const getTokenizedMarkdownFromSection = (
 	section: DOMSection,
 ): TokenizedMarkdown => {
 	const tokens = new Map<string, Element>();
+	const reserved = new Set<string>();
 	let index = 0;
 	const context: MarkdownContext = {
 		tokenFor(element) {
-			const token = `[[PT${index++}]]`;
+			let token = `[[PT${index++}]]`;
+			while (reserved.has(token)) token = `[[PT${index++}]]`;
 			tokens.set(token, element);
 			return token;
 		},
 	};
-	return { text: renderSection(section, context), tokens };
+	let text = renderSection(section, context);
+	if (tokens.size) {
+		// Each generated token occurs once. Additional occurrences belong to
+		// the page, including sequences assembled from adjacent DOM nodes.
+		const generated = new Set(tokens.keys());
+		for (const [token] of text.matchAll(INLINE_TOKEN_PATTERN)) {
+			if (!generated.delete(token)) reserved.add(token);
+		}
+		if (Array.from(reserved).some((token) => tokens.has(token))) {
+			tokens.clear();
+			index = 0;
+			text = renderSection(section, context);
+		}
+	}
+	return { text, tokens };
 };
 
 export const getMarkdownFromNode = (node: Node): string => {
@@ -663,7 +683,7 @@ export const restoreInlineTokens = (
 ): string => {
 	if (!tokens?.size) return text;
 	return text.replace(
-		/\[\[PT\d+\]\]/g,
+		INLINE_TOKEN_PATTERN,
 		(token) => tokens.get(token)?.textContent ?? token,
 	);
 };
@@ -677,7 +697,7 @@ export const restoreInlineMarkdown = (
 	tokens?: InlineTokenMap,
 ): string => {
 	if (!tokens?.size) return text;
-	return text.replace(/\[\[PT\d+\]\]/g, (token) => {
+	return text.replace(INLINE_TOKEN_PATTERN, (token) => {
 		const element = tokens.get(token);
 		if (!element) return token;
 		const value = element.textContent ?? "";
@@ -690,24 +710,32 @@ export const restoreInlineMarkdown = (
  * Models occasionally translate, drop, or duplicate the opaque tokens.
  */
 export const validateInlineTokens = (
+	source: string,
 	output: string,
 	tokens?: InlineTokenMap,
-): string | undefined => {
+) => {
 	if (!tokens?.size) return undefined;
 	const seen = new Set<string>();
-	for (const match of output.matchAll(/\[\[PT\d+\]\]/g)) {
-		const token = match[0];
+	let literalTokens: Set<string> | undefined;
+	for (const [token] of output.matchAll(INLINE_TOKEN_PATTERN)) {
 		if (!tokens.has(token)) {
-			return "Translation introduced an unknown inline placeholder.";
+			literalTokens ??= new Set(
+				Array.from(
+					source.matchAll(INLINE_TOKEN_PATTERN),
+					([literal]) => literal,
+				),
+			);
+			if (literalTokens.has(token)) continue;
+			return "errors.inlinePlaceholderUnknown";
 		}
 		if (seen.has(token)) {
-			return "Translation duplicated an inline placeholder.";
+			return "errors.inlinePlaceholderDuplicate";
 		}
 		seen.add(token);
 	}
 	for (const token of tokens.keys()) {
 		if (!seen.has(token)) {
-			return "Translation dropped an inline placeholder.";
+			return "errors.inlinePlaceholderMissing";
 		}
 	}
 	return undefined;

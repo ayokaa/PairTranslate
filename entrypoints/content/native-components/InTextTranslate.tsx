@@ -228,8 +228,14 @@ export const BatchRender = (props: BatchRenderProps) => {
 			page: getPageContext(),
 			pageContext: props.pageContext.text(),
 		}),
-		validateOutput: (_source, output, index) =>
-			validateInlineTokens(output, members[index]?.[2]),
+		validateOutput: (source, output, index) => {
+			const errorKey = validateInlineTokens(
+				source,
+				output,
+				members[index]?.[2],
+			);
+			return errorKey ? t(errorKey) : undefined;
+		},
 	});
 
 	if (props.onSettled) {
