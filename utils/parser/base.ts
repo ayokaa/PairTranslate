@@ -10,6 +10,7 @@ import {
 import { getMarkdownFromSection } from "~/utils/markdown";
 import { createNotifier } from "~/utils/notify";
 import { EDITABLE_SELECTOR, isVisiblePageContent } from "~/utils/page-content";
+import { REVEAL_CAP_MS, type RevealWatch, watchPendingReveal } from "./reveal";
 import type {
 	ChainedGeneratorFn,
 	DOMSection,
@@ -254,6 +255,53 @@ export async function* elementWalker(state: State): SectionGenerator {
 	const rootsList: WeakRef<Node>[] = [];
 	const observedRoots: WeakRef<Node>[] = [];
 	const observedNodes = new WeakSet<Node>();
+	// A paragraph whose inline text is mid-reveal must not be split at the
+	// transparent words: fragments would be translated without their context
+	// and inserted between the words that were already visible.
+	const revealDeadlines = new WeakMap<Element, number>();
+	const settledReveals = new WeakSet<Element>();
+	const revealWatches = new Set<RevealWatch>();
+
+	const queueRevealScan = (element: Element) => {
+		if (!element.isConnected) return;
+		rootsList.push(new WeakRef(element));
+		notifier.notify();
+	};
+
+	/** One-shot scans have no rescan loop, so they wait here instead. */
+	const waitForReveal = async (element: Element) => {
+		const watches: RevealWatch[] = [];
+		await new Promise<void>((resolve) => {
+			const watch = watchPendingReveal(element, {
+				onRecheck: resolve,
+				onSettled: resolve,
+			});
+			if (watch) watches.push(watch);
+			else resolve();
+		});
+		for (const watch of watches) watch.dispose();
+	};
+
+	/** True while the paragraph must not emit anything yet. */
+	const deferReveal = async (element: Element): Promise<boolean> => {
+		if (settledReveals.has(element)) return false;
+		const deadline = revealDeadlines.get(element);
+		if (deadline !== undefined && Date.now() >= deadline) return false;
+		if (!state.listenNew) {
+			await waitForReveal(element);
+			return false;
+		}
+		for (const watch of revealWatches)
+			if (watch.disposed) revealWatches.delete(watch);
+		const watch = watchPendingReveal(element, {
+			onRecheck: () => queueRevealScan(element),
+			onSettled: () => settledReveals.add(element),
+		});
+		if (!watch) return false;
+		revealDeadlines.set(element, deadline ?? Date.now() + REVEAL_CAP_MS);
+		revealWatches.add(watch);
+		return true;
+	};
 
 	const queuePresentationScan = (element: Element) => {
 		if (isExcludedPath(element)) return;
@@ -322,14 +370,16 @@ export async function* elementWalker(state: State): SectionGenerator {
 			ref.deref()?.removeEventListener("animationend", onPresentationChange);
 			ref.deref()?.removeEventListener("transitionend", onPresentationChange);
 		}
+		for (const watch of revealWatches) watch.dispose();
+		revealWatches.clear();
 		if (state.listenNew) window.removeEventListener("resize", onResize);
 	};
 
 	// Iframes run their own content script. Only shadow roots need traversal
 	// from their containing document.
-	const findTextElementsInSpecialContainer = function* (
+	const findTextElementsInSpecialContainer = async function* (
 		element: Node,
-	): Generator<Element> {
+	): AsyncGenerator<Element> {
 		if (element.nodeType !== Node.ELEMENT_NODE) return;
 		const el = element as Element;
 		const root = el.shadowRoot;
@@ -341,7 +391,9 @@ export async function* elementWalker(state: State): SectionGenerator {
 	};
 
 	// Find element with direct text
-	const findTextElements = function* (root: Node): Generator<Element> {
+	const findTextElements = async function* (
+		root: Node,
+	): AsyncGenerator<Element> {
 		const walker = createElementWalker(root);
 		let node = walker.nextNode();
 
@@ -358,9 +410,9 @@ export async function* elementWalker(state: State): SectionGenerator {
 	};
 
 	// If element has block-level children, split into multiple paragraphs
-	const paragraphSplitter = function* (
+	const paragraphSplitter = async function* (
 		element: Element,
-	): Generator<DOMSection> {
+	): AsyncGenerator<DOMSection> {
 		let node = element.firstChild;
 		let start: Node | null = null;
 		let end: Node | null = null;
@@ -402,20 +454,29 @@ export async function* elementWalker(state: State): SectionGenerator {
 		yield* flush();
 	};
 
+	// Hold a paragraph back while its own words are still fading in, so the
+	// reveal is read once as a whole instead of word by word.
+	const splitParagraph = async function* (
+		element: Element,
+	): AsyncGenerator<DOMSection> {
+		if (await deferReveal(element)) return;
+		yield* paragraphSplitter(element);
+	};
+
 	// Find text elements within root, and split into paragraphs
-	const findTextElementsAndSplit = function* (
+	const findTextElementsAndSplit = async function* (
 		root: Element,
 		pathIsChecked = false,
-	): Generator<DOMSection> {
+	): AsyncGenerator<DOMSection> {
 		if (!pathIsChecked && isExcludedPath(root)) return;
 		if (judgeText(root)) {
-			yield* paragraphSplitter(root);
+			yield* splitParagraph(root);
 			return;
 		}
 
 		const generator = findTextElements(root);
-		for (const element of generator) {
-			yield* paragraphSplitter(element);
+		for await (const element of generator) {
+			yield* splitParagraph(element);
 		}
 	};
 
@@ -440,8 +501,8 @@ export async function* elementWalker(state: State): SectionGenerator {
 				if (element instanceof Element)
 					yield* findTextElementsAndSplit(element);
 				else {
-					for (const child of findTextElements(element))
-						yield* paragraphSplitter(child);
+					for await (const child of findTextElements(element))
+						yield* splitParagraph(child);
 				}
 			}
 		}
