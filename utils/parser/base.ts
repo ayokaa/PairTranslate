@@ -10,7 +10,7 @@ import {
 import { getMarkdownFromSection } from "~/utils/markdown";
 import { createNotifier } from "~/utils/notify";
 import { EDITABLE_SELECTOR, isVisiblePageContent } from "~/utils/page-content";
-import { REVEAL_CAP_MS, type RevealWatch, watchPendingReveal } from "./reveal";
+import { pendingRevealAnimations, watchRevealAnimations } from "./reveal";
 import type {
 	ChainedGeneratorFn,
 	DOMSection,
@@ -255,51 +255,48 @@ export async function* elementWalker(state: State): SectionGenerator {
 	const rootsList: WeakRef<Node>[] = [];
 	const observedRoots: WeakRef<Node>[] = [];
 	const observedNodes = new WeakSet<Node>();
-	// A paragraph whose inline text is mid-reveal must not be split at the
-	// transparent words: fragments would be translated without their context
-	// and inserted between the words that were already visible.
-	const revealDeadlines = new WeakMap<Element, number>();
-	const settledReveals = new WeakSet<Element>();
-	const revealWatches = new Set<RevealWatch>();
+	const revealWatches = new Map<
+		Element,
+		{ animations: Animation[]; dispose: () => void }
+	>();
 
-	const queueRevealScan = (element: Element) => {
-		if (!element.isConnected) return;
-		rootsList.push(new WeakRef(element));
-		notifier.notify();
-	};
+	// Keep waiting only while these animations still affect the paragraph's
+	// inline text. The same DOM element can host a new paragraph on the next scene.
+	const deferReveal = (element: Element, previous?: Animation[]): boolean => {
+		const watch = revealWatches.get(element);
+		const animations = pendingRevealAnimations(
+			element,
+			previous ?? watch?.animations ?? [],
+			(target) => {
+				let node: Element | null = target;
+				while (node && node !== element) {
+					if (state.blockTags.has(node.tagName)) return false;
+					node = node.parentElement;
+				}
+				return node === element && !isExcludedPath(target);
+			},
+		);
+		if (
+			watch &&
+			animations.length === watch.animations.length &&
+			animations.every((animation) => watch.animations.includes(animation))
+		)
+			return true;
 
-	/** One-shot scans have no rescan loop, so they wait here instead. */
-	const waitForReveal = async (element: Element) => {
-		const watches: RevealWatch[] = [];
-		await new Promise<void>((resolve) => {
-			const watch = watchPendingReveal(element, {
-				onRecheck: resolve,
-				onSettled: resolve,
-			});
-			if (watch) watches.push(watch);
-			else resolve();
+		watch?.dispose();
+		revealWatches.delete(element);
+		if (animations.length === 0) return false;
+
+		const dispose = watchRevealAnimations(animations, () => {
+			revealWatches.delete(element);
+			if (element.isConnected && !state.signal?.aborted) {
+				// A recheck (including the timer) is not proof that the reveal ended.
+				if (!deferReveal(element, animations))
+					rootsList.push(new WeakRef(element));
+			}
+			notifier.notify();
 		});
-		for (const watch of watches) watch.dispose();
-	};
-
-	/** True while the paragraph must not emit anything yet. */
-	const deferReveal = async (element: Element): Promise<boolean> => {
-		if (settledReveals.has(element)) return false;
-		const deadline = revealDeadlines.get(element);
-		if (deadline !== undefined && Date.now() >= deadline) return false;
-		if (!state.listenNew) {
-			await waitForReveal(element);
-			return false;
-		}
-		for (const watch of revealWatches)
-			if (watch.disposed) revealWatches.delete(watch);
-		const watch = watchPendingReveal(element, {
-			onRecheck: () => queueRevealScan(element),
-			onSettled: () => settledReveals.add(element),
-		});
-		if (!watch) return false;
-		revealDeadlines.set(element, deadline ?? Date.now() + REVEAL_CAP_MS);
-		revealWatches.add(watch);
+		revealWatches.set(element, { animations, dispose });
 		return true;
 	};
 
@@ -370,7 +367,7 @@ export async function* elementWalker(state: State): SectionGenerator {
 			ref.deref()?.removeEventListener("animationend", onPresentationChange);
 			ref.deref()?.removeEventListener("transitionend", onPresentationChange);
 		}
-		for (const watch of revealWatches) watch.dispose();
+		for (const watch of revealWatches.values()) watch.dispose();
 		revealWatches.clear();
 		if (state.listenNew) window.removeEventListener("resize", onResize);
 	};
@@ -397,7 +394,7 @@ export async function* elementWalker(state: State): SectionGenerator {
 		const walker = createElementWalker(root);
 		let node = walker.nextNode();
 
-		while (node) {
+		while (node && !state.signal?.aborted) {
 			const element = node as Element;
 			if (judgeText(element)) {
 				node = skipSubtree(walker);
@@ -425,7 +422,7 @@ export async function* elementWalker(state: State): SectionGenerator {
 			}
 		};
 
-		while (node) {
+		while (node && !state.signal?.aborted) {
 			if (node.nodeType === Node.ELEMENT_NODE) {
 				const el = node as Element;
 				if (state.blockTags.has(el.tagName)) {
@@ -451,7 +448,7 @@ export async function* elementWalker(state: State): SectionGenerator {
 			node = node.nextSibling;
 		}
 
-		yield* flush();
+		if (!state.signal?.aborted) yield* flush();
 	};
 
 	// Hold a paragraph back while its own words are still fading in, so the
@@ -459,7 +456,7 @@ export async function* elementWalker(state: State): SectionGenerator {
 	const splitParagraph = async function* (
 		element: Element,
 	): AsyncGenerator<DOMSection> {
-		if (await deferReveal(element)) return;
+		if (state.signal?.aborted || deferReveal(element)) return;
 		yield* paragraphSplitter(element);
 	};
 
@@ -468,7 +465,8 @@ export async function* elementWalker(state: State): SectionGenerator {
 		root: Element,
 		pathIsChecked = false,
 	): AsyncGenerator<DOMSection> {
-		if (!pathIsChecked && isExcludedPath(root)) return;
+		if (state.signal?.aborted || (!pathIsChecked && isExcludedPath(root)))
+			return;
 		if (judgeText(root)) {
 			yield* splitParagraph(root);
 			return;
@@ -481,17 +479,22 @@ export async function* elementWalker(state: State): SectionGenerator {
 	};
 
 	const onAbort = () => notifier.notify();
+	state.signal?.addEventListener("abort", onAbort);
 	try {
 		for await (const root of state.roots) {
+			if (state.signal?.aborted) return;
 			observeElement(root);
 			if (isExcludedPath(root)) continue;
 			yield* findTextElementsAndSplit(root, true);
 		}
-		if (!state.listenNew || state.signal?.aborted) return;
-		window.addEventListener("resize", onResize);
-		state.signal?.addEventListener("abort", onAbort);
+		if (state.listenNew) window.addEventListener("resize", onResize);
 
-		while (!state.signal?.aborted) {
+		// Single scans can read the rest of the page before waiting for just the
+		// pending paragraphs. A caller's abort also ends that wait.
+		while (
+			!state.signal?.aborted &&
+			(state.listenNew || revealWatches.size > 0 || rootsList.length > 0)
+		) {
 			if (rootsList.length === 0) await notifier.wait();
 			if (state.signal?.aborted) break;
 			const pendingRoots = rootsList.splice(0);
