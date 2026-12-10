@@ -278,6 +278,10 @@ selectionTranslateHintSuffix = "+ Mausklick/Ziehen zum Übersetzen"
 [settings.modelSelection]
 thinkingBudget = "Denkintensität"
 modelDefault = "Modellstandard"
+fallbackModel = "Fallback-Modell"
+fallbackModelDesc = "Optionales Ausweichmodell, das automatisch verwendet wird, wenn das Hauptmodell fehlschlägt"
+fallbackThinkingBudget = "Fallback-Denkintensität"
+noFallback = "Keines"
 
 [settings.summary]
 summaryDefaultPinned = "Zusammenfassungsfenster standardmäßig anheften"

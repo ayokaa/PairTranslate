@@ -280,6 +280,10 @@ selectionTranslateHintSuffix = "+ mouse click/drag to translate"
 [settings.modelSelection]
 thinkingBudget = "Thinking effort"
 modelDefault = "Model default"
+fallbackModel = "Fallback model"
+fallbackModelDesc = "Optional backup model used automatically if the primary model fails"
+fallbackThinkingBudget = "Fallback thinking effort"
+noFallback = "None"
 
 [settings.summary]
 title = "Summary Settings"

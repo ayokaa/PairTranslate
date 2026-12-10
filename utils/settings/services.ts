@@ -8,7 +8,10 @@ import type {
 	QueueOverride,
 	ServiceSettings,
 } from "~/utils/settings";
-import type { ModelSelectionSettings } from "~/utils/settings/model-selection";
+import type {
+	FallbackModelSelectionSettings,
+	ModelSelectionSettings,
+} from "~/utils/settings/model-selection";
 
 export type ServiceByType<TType extends ServiceSettings["type"]> = Extract<
 	ServiceSettings,
@@ -97,20 +100,11 @@ export function getSupportedThinkingBudgets(
 	);
 }
 
-/**
- * Create a bound model selection when switching models in a feature slot.
- * Preserves the previous model's configured thinking effort in
- * `thinkingBudgetsByModel`, restores the target model's last configured effort
- * if still supported, or falls back to the target model's first supported level
- * (omitting thinking effort when the target model has none configured).
- */
-export function selectModelSelection(
+function buildSelectionForModel(
 	services: Record<string, ServiceSettings>,
-	current: ModelSelectionSettings | undefined,
-	modelId: string | undefined,
-): ModelSelectionSettings | undefined {
-	if (!modelId) return undefined;
-
+	current: FallbackModelSelectionSettings | undefined,
+	modelId: string,
+): FallbackModelSelectionSettings {
 	const history: Record<string, ThinkingBudget> = {
 		...(current?.thinkingBudgetsByModel ?? {}),
 	};
@@ -143,6 +137,37 @@ export function selectModelSelection(
 }
 
 /**
+ * Create a bound model selection when switching models in a feature slot.
+ * Preserves the previous model's configured thinking effort in
+ * `thinkingBudgetsByModel`, restores the target model's last configured effort
+ * if still supported, or falls back to the target model's first supported level
+ * (omitting thinking effort when the target model has none configured).
+ * Existing fallback configuration is preserved unless it points to the newly
+ * selected primary model.
+ */
+export function selectModelSelection(
+	services: Record<string, ServiceSettings>,
+	current: ModelSelectionSettings | undefined,
+	modelId: string | undefined,
+): ModelSelectionSettings | undefined {
+	if (!modelId) return undefined;
+
+	const base = buildSelectionForModel(services, current, modelId);
+	const fallback =
+		current?.fallback && current.fallback.modelId !== modelId
+			? current.fallback
+			: undefined;
+
+	if (fallback) {
+		return { ...base, fallback };
+	}
+	if (current?.fallback) {
+		return { ...base, fallback: undefined };
+	}
+	return base;
+}
+
+/**
  * Update the thinking effort for the currently selected model and remember it
  * for that model in `thinkingBudgetsByModel`.
  */
@@ -161,9 +186,55 @@ export function selectModelThinkingBudget(
 	};
 }
 
+/**
+ * Set or clear the optional fallback model on an existing model selection.
+ * Clears fallback explicitly with `fallback: undefined` so Solid store shallow
+ * merges cannot retain a stale fallback object.
+ */
+export function selectFallbackModelSelection(
+	services: Record<string, ServiceSettings>,
+	current: ModelSelectionSettings | undefined,
+	fallbackModelId: string | undefined,
+): ModelSelectionSettings | undefined {
+	if (!current) return undefined;
+	if (!fallbackModelId || fallbackModelId === current.modelId) {
+		return { ...current, fallback: undefined };
+	}
+	return {
+		...current,
+		fallback: buildSelectionForModel(
+			services,
+			current.fallback,
+			fallbackModelId,
+		),
+	};
+}
+
+/**
+ * Update the thinking effort for the configured fallback model and remember it
+ * in the fallback's `thinkingBudgetsByModel`.
+ */
+export function selectFallbackModelThinkingBudget(
+	current: ModelSelectionSettings | undefined,
+	thinkingBudget: ThinkingBudget,
+): ModelSelectionSettings | undefined {
+	if (!current?.fallback) return current;
+	return {
+		...current,
+		fallback: {
+			...current.fallback,
+			thinkingBudget,
+			thinkingBudgetsByModel: {
+				...(current.fallback.thinkingBudgetsByModel ?? {}),
+				[current.fallback.modelId]: thinkingBudget,
+			},
+		},
+	};
+}
+
 export function resolveThinkingBudget(
 	services: Record<string, ServiceSettings>,
-	selection: ModelSelectionSettings | undefined,
+	selection: FallbackModelSelectionSettings | undefined,
 ): ThinkingBudget | undefined {
 	if (!selection) return undefined;
 	const supported = getSupportedThinkingBudgets(

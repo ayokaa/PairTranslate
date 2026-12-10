@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Configure an optional fallback model (empty by default, with independent thinking effort when supported) in the settings page for each feature that uses models: in-text translation, floating translation, floating explanation, input translation, summary, page context, webpage adaptation, and website rule overrides. When the primary model fails on non-abort requests, unary, batch thin-cache, and streaming requests automatically fall back using the backup model's own queue, cache, and usage statistics.
 - Preserve inline code, keyboard/sample/variable text, superscripts, subscripts, and footnote markers during in-text translation. Opaque placeholders avoid literal lookalikes in the page, and the original nodes are cloned back to keep markup, classes, and marker links. Footnote links that wrap prose still send the label for translation. Missing, duplicate, or unknown placeholders produce localized retryable errors for translated items. Cloned nodes omit active elements, duplicate IDs, inline event handlers, and unsafe URL schemes. Placeholders wrapped in inline code by the model are recovered during rendering.
 - Keep summary and translation popup gestures attached to the pointer when it crosses an iframe, and stop resizing as soon as the gesture ends.
 - Summarize articles embedded in a visible iframe when the surrounding page has no article text and a single main frame can be identified.

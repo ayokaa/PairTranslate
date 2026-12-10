@@ -278,6 +278,10 @@ selectionTranslateHintSuffix = "+ Clic/Glissement de souris pour traduire"
 [settings.modelSelection]
 thinkingBudget = "Effort de raisonnement"
 modelDefault = "Par défaut du modèle"
+fallbackModel = "Modèle de secours"
+fallbackModelDesc = "Modèle alternatif facultatif utilisé automatiquement si le modèle principal échoue"
+fallbackThinkingBudget = "Effort de raisonnement de secours"
+noFallback = "Aucun"
 
 [settings.summary]
 summaryDefaultPinned = "Épingler la fenêtre de résumé par défaut"

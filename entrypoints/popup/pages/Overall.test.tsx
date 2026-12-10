@@ -43,6 +43,7 @@ defaults.services.provider = {
 defaults.translate.inTextTranslateModel = {
 	modelId: MODEL,
 	thinkingBudget: "low",
+	fallback: { modelId: PLAIN },
 };
 defaults.translate.floatingTranslateModel = {
 	modelId: MODEL,
@@ -86,10 +87,14 @@ test("popup renders per-model thinking effort, binds effort to model switches, a
 	expect(cardSelects()).toHaveLength(5);
 
 	// Change inText model from MODEL (low) -> OTHER (defaults to first supported: medium).
+	// Popup does not expose fallback controls, and switching primary preserves distinct fallback.
 	change(cardSelects()[0], OTHER);
 	expect(settings.translate.inTextTranslateModel?.modelId).toBe(OTHER);
 	expect(settings.translate.inTextTranslateModel?.thinkingBudget).toBe(
 		"medium",
+	);
+	expect(settings.translate.inTextTranslateModel?.fallback?.modelId).toBe(
+		PLAIN,
 	);
 
 	// Change inText effort on OTHER to high, then switch back to MODEL -> restores low.

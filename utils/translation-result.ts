@@ -21,6 +21,8 @@ export type TranslationStreamChunk = {
 	content?: string;
 	reasoning?: string;
 	skipped?: boolean;
+	/** Signals that a mid-stream fallback restarted generation from scratch. */
+	reset?: boolean;
 };
 
 export const shouldSkipSameLanguage = (promptId: string): boolean =>

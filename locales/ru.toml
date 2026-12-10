@@ -278,6 +278,10 @@ selectionTranslateHintSuffix = "+ клик/перетаскивание мыши
 [settings.modelSelection]
 thinkingBudget = "Уровень рассуждения"
 modelDefault = "По умолчанию для модели"
+fallbackModel = "Резервная модель"
+fallbackModelDesc = "Необязательная запасная модель, автоматически используемая при сбое основной модели"
+fallbackThinkingBudget = "Уровень рассуждения резервной модели"
+noFallback = "Нет"
 
 [settings.summary]
 summaryDefaultPinned = "Закреплять окно резюме по умолчанию"

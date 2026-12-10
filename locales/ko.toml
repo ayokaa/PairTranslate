@@ -278,6 +278,10 @@ selectionTranslateHintSuffix = "+ 마우스 클릭/드래그로 번역"
 [settings.modelSelection]
 thinkingBudget = "추론 강도"
 modelDefault = "모델 기본값"
+fallbackModel = "폴백 모델"
+fallbackModelDesc = "선택 사항. 기본 모델 요청이 실패할 때 자동으로 사용할 대체 모델"
+fallbackThinkingBudget = "폴백 모델 추론 강도"
+noFallback = "없음"
 
 [settings.summary]
 summaryDefaultPinned = "기본적으로 요약 창 고정"

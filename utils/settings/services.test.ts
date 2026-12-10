@@ -4,7 +4,11 @@ import {
 	findServiceForModelRef,
 	resolveLLMModel,
 	resolveQueueSettings,
+	resolveThinkingBudget,
+	selectFallbackModelSelection,
+	selectFallbackModelThinkingBudget,
 	selectLLMModelOptions,
+	selectModelSelection,
 } from "./services";
 
 const services: Record<string, ServiceSettings> = {
@@ -197,5 +201,96 @@ describe("resolveQueueSettings", () => {
 			maxBatchSize: 16,
 			maxTokensPerBatch: 2000,
 		});
+	});
+});
+
+describe("fallback model selection helpers", () => {
+	const PRIMARY = "22222222-2222-4222-8222-222222222222";
+	const BACKUP = "33333333-3333-4333-8333-333333333333";
+	const PLAIN = "55555555-5555-4555-8555-555555555555";
+	const thinkingServices: Record<string, ServiceSettings> = {
+		"11111111-1111-4111-8111-111111111111": {
+			type: "llm",
+			name: "OpenAI",
+			apiSpec: "openai",
+			models: {
+				[PRIMARY]: {
+					name: "gpt-5",
+					supportedThinkingBudgets: ["low", "high"],
+				},
+				[BACKUP]: {
+					name: "gpt-5-mini",
+					supportedThinkingBudgets: ["off", "medium"],
+				},
+				[PLAIN]: { name: "gpt-4o-mini" },
+			},
+		},
+	};
+
+	test("sets, updates, remembers effort, and clears fallback independently", () => {
+		const initial = selectModelSelection(thinkingServices, undefined, PRIMARY);
+		expect(initial?.fallback).toBeUndefined();
+
+		const withBackup = selectFallbackModelSelection(
+			thinkingServices,
+			initial,
+			BACKUP,
+		);
+		expect(withBackup?.fallback?.modelId).toBe(BACKUP);
+		expect(withBackup?.fallback?.thinkingBudget).toBe("off");
+		expect(resolveThinkingBudget(thinkingServices, withBackup?.fallback)).toBe(
+			"off",
+		);
+
+		const tuned = selectFallbackModelThinkingBudget(withBackup, "medium");
+		expect(tuned?.fallback?.thinkingBudget).toBe("medium");
+
+		// Switching fallback to a plain model clears its thinkingBudget while remembering BACKUP.
+		const plainFallback = selectFallbackModelSelection(
+			thinkingServices,
+			tuned,
+			PLAIN,
+		);
+		expect(plainFallback?.fallback?.modelId).toBe(PLAIN);
+		expect(plainFallback?.fallback?.thinkingBudget).toBeUndefined();
+
+		// Switching fallback back to BACKUP restores remembered "medium".
+		const restored = selectFallbackModelSelection(
+			thinkingServices,
+			plainFallback,
+			BACKUP,
+		);
+		expect(restored?.fallback?.thinkingBudget).toBe("medium");
+
+		// Self-selection or empty clears fallback explicitly.
+		const selfCleared = selectFallbackModelSelection(
+			thinkingServices,
+			restored,
+			PRIMARY,
+		);
+		expect(selfCleared).toHaveProperty("fallback", undefined);
+		const emptyCleared = selectFallbackModelSelection(
+			thinkingServices,
+			restored,
+			undefined,
+		);
+		expect(emptyCleared).toHaveProperty("fallback", undefined);
+	});
+
+	test("primary switch preserves distinct fallback and clears colliding fallback", () => {
+		const base = selectFallbackModelSelection(
+			thinkingServices,
+			selectModelSelection(thinkingServices, undefined, PRIMARY),
+			BACKUP,
+		);
+		const switchedToPlain = selectModelSelection(thinkingServices, base, PLAIN);
+		expect(switchedToPlain?.fallback?.modelId).toBe(BACKUP);
+
+		const switchedToBackup = selectModelSelection(
+			thinkingServices,
+			base,
+			BACKUP,
+		);
+		expect(switchedToBackup).toHaveProperty("fallback", undefined);
 	});
 });
