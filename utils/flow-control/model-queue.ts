@@ -139,6 +139,7 @@ export const createModelQueue = (
 	let rateLimitPeriod = 0;
 	let recovering = false;
 	let cooldownTimer: ReturnType<typeof setTimeout> | undefined;
+	let cooldownResetVersion = 0;
 	// Fallback bypass state is tracked separately from the 429 cooldown so
 	// non-429 channel outages still bypass the primary queue for fallback-capable
 	// callers without holding callers that have no fallback configured.
@@ -284,6 +285,7 @@ export const createModelQueue = (
 			let finished = false;
 			const period = rateLimitPeriod;
 			const fbPeriod = fallbackBypassPeriod;
+			const resetVersion = cooldownResetVersion;
 			const finishTask = (tokens: number) => {
 				if (finished) return;
 				finished = true;
@@ -304,9 +306,12 @@ export const createModelQueue = (
 				finishTask(tokens);
 			};
 			const fail = (error: unknown) => {
-				// Before the slot is released, so releasing it starts nothing.
-				if (isRateLimitError(error)) coolDown();
-				if (isChannelFailureError(error)) enterFallbackCooldown(fbPeriod);
+				// A failure from before the reset still belongs to its caller.
+				// Only the current connection can put the queue in cooldown.
+				if (resetVersion === cooldownResetVersion) {
+					if (isRateLimitError(error)) coolDown();
+					if (isChannelFailureError(error)) enterFallbackCooldown(fbPeriod);
+				}
 				task.reject(error);
 				finishTask(0);
 			};
@@ -419,6 +424,7 @@ export const createModelQueue = (
 		},
 		resetFallbackCooldown() {
 			const wasDegraded = isFallbackDegraded();
+			cooldownResetVersion += 1;
 			clearTimeout(cooldownTimer);
 			cooldownTimer = undefined;
 			recovering = false;

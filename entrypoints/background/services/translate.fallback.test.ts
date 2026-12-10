@@ -649,6 +649,46 @@ test("updating primary service credentials resets fallback cooldown while unrela
 	expect(primaryCalls).toBe(2);
 });
 
+test("an in-flight failure does not degrade the primary connection after its credentials change", async () => {
+	const primaryStarted = Promise.withResolvers<void>();
+	const releasePrimary = Promise.withResolvers<void>();
+	let primaryCalls = 0;
+	chatHandler = async (request) => {
+		const isPrimary = request.model === "primary-model";
+		if (isPrimary && ++primaryCalls === 1) {
+			primaryStarted.resolve();
+			await releasePrimary.promise;
+			throw new LLMError(LLMErrorType.RATE_LIMIT_ERROR, "429", "openai");
+		}
+		const output = isPrimary ? "主译恢复" : "备译";
+		return {
+			output,
+			content: output,
+			usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10 },
+		};
+	};
+
+	const { unary } = await createTranslateService();
+	const options = {
+		modelId: PRIMARY_MODEL_ID,
+		fallback: { modelId: FALLBACK_MODEL_ID },
+		promptId: PROMPT_ID.translate,
+		srcLang: SRC,
+		dstLang: DST,
+	};
+	const first = unary(ctx, options, "First");
+	await primaryStarted.promise;
+	const changedSettings = structuredClone(activeSettings);
+	const service = changedSettings.services[SERVICE_ID];
+	if (service.type === "llm") service.apiKey = "new-valid-key";
+	notifySettings(changedSettings);
+	releasePrimary.resolve();
+
+	expect((await first).output).toBe("备译");
+	expect((await unary(ctx, options, "Second")).output).toBe("主译恢复");
+	expect(primaryCalls).toBe(2);
+});
+
 test("aborting a stream does not degrade primary for subsequent fallback-capable requests", async () => {
 	const controller = new AbortController();
 	let primaryCalls = 0;
