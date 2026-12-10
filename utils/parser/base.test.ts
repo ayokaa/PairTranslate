@@ -602,3 +602,189 @@ test("splitting a hidden wrapper preserves source-backed math without DOM text",
 		view.getComputedStyle = originalStyle;
 	}
 });
+
+test("a paragraph whose words are still fading in is read once after the reveal", async () => {
+	const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+	const previousObserver = Object.getOwnPropertyDescriptor(
+		globalThis,
+		"MutationObserver",
+	);
+	const view = document.defaultView!;
+	const originalStyle = view.getComputedStyle;
+	const originalNow = Date.now;
+	Object.assign(globalThis, {
+		window: new EventTarget(),
+		MutationObserver: view.MutationObserver,
+	});
+	let revealed = false;
+	view.getComputedStyle = ((element: Element) => ({
+		display: "block",
+		visibility: "visible",
+		opacity: element.id === "late" && !revealed ? "0" : "1",
+		clip: "auto",
+		position: "static",
+	})) as typeof view.getComputedStyle;
+	const root = document.createElement("main");
+	root.innerHTML =
+		'<p><span id="early">AI Recommended</span> <span id="late">Blowing Up</span> <span id="tail">This Building</span></p>';
+	document.body.append(root);
+	const paragraph = root.querySelector("p")!;
+	const late = root.querySelector("#late")!;
+	const firstReveal = Promise.withResolvers<void>();
+	const secondReveal = Promise.withResolvers<void>();
+	const buildAnimation = (finished: Promise<void>) => ({
+		playState: "running",
+		timeline: document.timeline,
+		effect: {
+			target: late,
+			getComputedTiming: () => ({ endTime: 400 }),
+			getKeyframes: () => [{ opacity: "0" }, { opacity: "1" }],
+		},
+		finished,
+	});
+	const firstAnimation = buildAnimation(firstReveal.promise);
+	const secondAnimation = buildAnimation(secondReveal.promise);
+	let animations = [firstAnimation];
+	Object.defineProperty(paragraph, "getAnimations", {
+		value: () => animations,
+		configurable: true,
+	});
+	const control = document.createElement("p");
+	control.textContent = "Control prose.";
+	root.append(control);
+	const controller = new AbortController();
+	const iterator = domListener({
+		roots: [root],
+		signal: controller.signal,
+		filterInteractive: false,
+	});
+	try {
+		const first = await iterator.next();
+		if (first.done) throw new Error("Expected the control paragraph");
+		expect(getMarkdownFromSection(first.value)).toBe("Control prose.");
+
+		revealed = true;
+		firstAnimation.playState = "finished";
+		firstReveal.resolve();
+		const second = await iterator.next();
+		if (second.done) throw new Error("Expected the revealed paragraph");
+		expect(getMarkdownFromSection(second.value)).toBe(
+			"AI Recommended Blowing Up This Building",
+		);
+
+		// A later scene reuses the paragraph and the animated span. The old
+		// animation cannot make the new text eligible to be read ahead of time.
+		Date.now = () => originalNow() + 3000;
+		paragraph.querySelector("#early")!.replaceChildren("A later");
+		late.replaceChildren("scene appears");
+		paragraph.querySelector("#tail")!.replaceChildren("after this reveal");
+		revealed = false;
+		animations = [secondAnimation];
+		paragraph.classList.add("next-scene");
+		const nextControl = document.createElement("p");
+		nextControl.textContent = "Another control paragraph.";
+		root.append(nextControl);
+		const third = await iterator.next();
+		if (third.done) throw new Error("Expected the next control paragraph");
+		expect(getMarkdownFromSection(third.value)).toBe(
+			"Another control paragraph.",
+		);
+		revealed = true;
+		secondAnimation.playState = "finished";
+		secondReveal.resolve();
+		const fourth = await iterator.next();
+		if (fourth.done) throw new Error("Expected the later revealed paragraph");
+		expect(getMarkdownFromSection(fourth.value)).toBe(
+			"A later scene appears after this reveal",
+		);
+	} finally {
+		controller.abort();
+		await iterator.return();
+		root.remove();
+		view.getComputedStyle = originalStyle;
+		Date.now = originalNow;
+		for (const [name, descriptor] of [
+			["window", previousWindow],
+			["MutationObserver", previousObserver],
+		] as const) {
+			if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+			else Reflect.deleteProperty(globalThis, name);
+		}
+	}
+});
+
+test("permanently transparent words keep splitting the paragraph", async () => {
+	const view = document.defaultView!;
+	const originalStyle = view.getComputedStyle;
+	view.getComputedStyle = ((element: Element) => ({
+		display: "block",
+		visibility: "visible",
+		opacity: element.id === "late" ? "0" : "1",
+		clip: "auto",
+		position: "static",
+	})) as typeof view.getComputedStyle;
+	const paragraph = document.createElement("p");
+	paragraph.innerHTML =
+		'<span id="early">AI Recommended</span> <span id="late">Blowing Up</span> <span id="tail">This Building</span>';
+	document.body.append(paragraph);
+	try {
+		const sections = await collectSections(paragraph, 2);
+		expect(sections.map(getMarkdownFromSection)).toEqual([
+			"AI Recommended",
+			"This Building",
+		]);
+	} finally {
+		paragraph.remove();
+		view.getComputedStyle = originalStyle;
+	}
+});
+
+test("a one-shot scan emits ordinary text and stops waiting for a reveal on abort", async () => {
+	const view = document.defaultView!;
+	const originalStyle = view.getComputedStyle;
+	const root = document.createElement("main");
+	root.innerHTML =
+		"<p>Early words <span>that are fading in</span> and later words.</p><p>Ordinary text.</p>";
+	document.body.append(root);
+	const paragraph = root.querySelector("p")!;
+	const target = paragraph.querySelector("span")!;
+	view.getComputedStyle = ((element: Element) => ({
+		display: "block",
+		visibility: "visible",
+		opacity: element === target ? "0" : "1",
+		clip: "auto",
+		position: "static",
+	})) as typeof view.getComputedStyle;
+	const animation = {
+		playState: "running",
+		timeline: document.timeline,
+		effect: {
+			target,
+			getComputedTiming: () => ({ endTime: 400 }),
+			getKeyframes: () => [{ opacity: "0" }, { opacity: "1" }],
+		},
+		finished: new Promise<never>(() => {}),
+	};
+	Object.defineProperty(paragraph, "getAnimations", {
+		value: () => [animation],
+	});
+	const controller = new AbortController();
+	const iterator = domListener({
+		roots: [root],
+		listenNew: false,
+		signal: controller.signal,
+	});
+	try {
+		const first = await iterator.next();
+		if (first.done) throw new Error("Expected the ordinary paragraph");
+		expect(getMarkdownFromSection(first.value)).toBe("Ordinary text.");
+		const pending = iterator.next();
+		controller.abort();
+		expect((await pending).done).toBe(true);
+	} finally {
+		controller.abort();
+		await iterator.return();
+		view.getComputedStyle = originalStyle;
+		root.remove();
+	}
+});
