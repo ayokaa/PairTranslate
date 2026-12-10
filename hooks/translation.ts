@@ -17,7 +17,10 @@ import { t } from "~/utils/i18n";
 import { areLanguagesSame } from "~/utils/language";
 import { detectSourceLanguage } from "~/utils/language-detection";
 import { createThinkingFilter } from "~/utils/llm/thinking-filter";
-import type { ModelSelectionSettings } from "~/utils/settings/model-selection";
+import {
+	type ModelSelectionSettings,
+	snapshotModelSelection,
+} from "~/utils/settings/model-selection";
 import {
 	shouldSkipSameLanguage,
 	type TranslationResponse,
@@ -255,8 +258,9 @@ export function createBatchTranslation(
 
 		const srcLang_ = srcLang() || "auto";
 		const dstLang_ = dstLang();
+		const modelRequest = snapshotModelSelection(selection_);
 		const requestOptions = {
-			...selection_,
+			...modelRequest,
 			promptId,
 			srcLang: srcLang_,
 			dstLang: dstLang_,
@@ -332,6 +336,7 @@ export function createBatchTranslation(
 
 		const srcLang_ = srcLang() || "auto";
 		const dstLang_ = dstLang();
+		const modelRequest = snapshotModelSelection(selection_);
 		batch(() => {
 			setError(index, undefined);
 			setTextResult(index, undefined);
@@ -349,13 +354,13 @@ export function createBatchTranslation(
 					setSkipped(index, true);
 					return;
 				}
-				endTracking = progressCtx?.beginRequest(selection_.modelId);
+				endTracking = progressCtx?.beginRequest(modelRequest.modelId);
 				await options.beforeTranslate?.();
 				if (abortController.signal.aborted) return;
 				const resp = await window.rpc.unary(
 					ctx(),
 					{
-						...selection_,
+						...modelRequest,
 						promptId,
 						srcLang: srcLang_,
 						dstLang: dstLang_,
@@ -581,8 +586,7 @@ export function createTranslation<T>(
 			setErrorVal(noModelError());
 			return;
 		}
-		const modelId_ = selection_.modelId;
-		const thinkingBudget_ = selection_.thinkingBudget;
+		const modelRequest = snapshotModelSelection(selection_);
 		const srcLang_ = srcLang() || "auto";
 		const dstLang_ = dstLang();
 
@@ -591,15 +595,14 @@ export function createTranslation<T>(
 			return;
 		}
 
-		const endTracking = progressCtx?.beginRequest(modelId_);
+		const endTracking = progressCtx?.beginRequest(modelRequest.modelId);
 		setLoading();
 
 		const abortController = new AbortController();
 		const listener = window.rpc.stream(
 			ctx(),
 			{
-				modelId: modelId_,
-				thinkingBudget: thinkingBudget_,
+				...modelRequest,
 				promptId,
 				srcLang: srcLang_,
 				dstLang: dstLang_,
@@ -620,6 +623,11 @@ export function createTranslation<T>(
 					if (chunk.skipped) {
 						setSkippedVal();
 						return;
+					}
+					if (chunk.reset) {
+						setResult(undefined);
+						setReasoning(undefined);
+						setLen(0);
 					}
 					const content = chunk.content;
 					const reasoning = chunk.reasoning;
@@ -650,8 +658,7 @@ export function createTranslation<T>(
 			setErrorVal(noModelError());
 			return;
 		}
-		const modelId_ = selection_.modelId;
-		const thinkingBudget_ = selection_.thinkingBudget;
+		const modelRequest = snapshotModelSelection(selection_);
 		const srcLang_ = srcLang() || "auto";
 		const dstLang_ = dstLang();
 
@@ -660,7 +667,7 @@ export function createTranslation<T>(
 			return;
 		}
 
-		const endTracking = progressCtx?.beginRequest(modelId_);
+		const endTracking = progressCtx?.beginRequest(modelRequest.modelId);
 		setLoading();
 
 		const abortController = new AbortController();
@@ -668,8 +675,7 @@ export function createTranslation<T>(
 			.unary(
 				ctx(),
 				{
-					modelId: modelId_,
-					thinkingBudget: thinkingBudget_,
+					...modelRequest,
 					promptId,
 					srcLang: srcLang_,
 					dstLang: dstLang_,

@@ -3,7 +3,10 @@ import { createRoot, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { PROMPT_ID } from "~/utils/constants";
 import type { ModelSelectionSettings } from "~/utils/settings/model-selection";
-import type { TranslationResponse } from "~/utils/translation-result";
+import type {
+	TranslationResponse,
+	TranslationStreamChunk,
+} from "~/utils/translation-result";
 
 mock.module("~/utils/i18n", () => ({ t: (key: string) => key }));
 mock.module("~/hooks/progress-indicator", () => ({
@@ -21,10 +24,13 @@ const unary = mock(
 		skipped: false,
 	}),
 );
-const stream = mock((..._args: unknown[]) =>
-	(async function* () {
-		yield { content: "stream translation" };
-	})(),
+const stream = mock(
+	(
+		..._args: unknown[]
+	): AsyncGenerator<TranslationStreamChunk, void, unknown> =>
+		(async function* () {
+			yield { content: "stream translation" };
+		})(),
 );
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -323,4 +329,36 @@ test("a response rejected by the output validator becomes a per-item error", asy
 	expect(read()[0].error?.message).toBe("dropped inline placeholder");
 	expect(read()[0]()).toBeUndefined();
 	expect(read()[0].loading).toBe(false);
+});
+
+test("forwards fallback selection and resets streamed content on mid-stream fallback", async () => {
+	stream.mockImplementationOnce(async function* () {
+		yield { content: "partial primary", reasoning: "primary thought" };
+		yield { reset: true };
+		yield { content: "clean fallback", reasoning: "fallback thought" };
+	});
+	let read!: ReturnType<typeof createTranslation<string>>[0];
+	createRoot((dispose) => {
+		disposers.push(dispose);
+		[read] = createTranslation<string>(() => "Original", {
+			stream: true,
+			promptId: PROMPT_ID.translate,
+			model: () => ({
+				modelId: "model-1",
+				thinkingBudget: "high",
+				fallback: { modelId: "model-2", thinkingBudget: "low" },
+			}),
+			srcLang: () => "en",
+			dstLang: () => "zh-CN",
+		});
+	});
+	await flush();
+
+	expect(stream.mock.calls[0][1]).toMatchObject({
+		modelId: "model-1",
+		thinkingBudget: "high",
+		fallback: { modelId: "model-2", thinkingBudget: "low" },
+	});
+	expect(read()).toBe("clean fallback");
+	expect(read.reasoning).toBe("fallback thought");
 });

@@ -278,6 +278,10 @@ selectionTranslateHintSuffix = "+ マウスクリック/ドラッグで翻訳"
 [settings.modelSelection]
 thinkingBudget = "思考の強度"
 modelDefault = "モデルのデフォルト"
+fallbackModel = "フォールバックモデル"
+fallbackModelDesc = "任意。プライマリモデルが失敗したときに自動的に使用する代替モデル"
+fallbackThinkingBudget = "フォールバックモデルの思考強度"
+noFallback = "なし"
 
 [settings.summary]
 summaryDefaultPinned = "デフォルトで要約ウィンドウを固定"

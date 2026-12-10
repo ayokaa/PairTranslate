@@ -278,6 +278,10 @@ selectionTranslateHintSuffix = "+ Clic/Arrastrar del ratón para traducir"
 [settings.modelSelection]
 thinkingBudget = "Esfuerzo de razonamiento"
 modelDefault = "Predeterminado del modelo"
+fallbackModel = "Modelo de respaldo"
+fallbackModelDesc = "Modelo alternativo opcional que se usa automáticamente si el modelo principal falla"
+fallbackThinkingBudget = "Esfuerzo de razonamiento de respaldo"
+noFallback = "Ninguno"
 
 [settings.summary]
 summaryDefaultPinned = "Fijar ventana de resumen por defecto"

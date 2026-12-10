@@ -224,6 +224,16 @@ export default (props: { navId: string }) => {
 					thinkingError={
 						getFieldError(["inTextTranslateModel", "thinkingBudget"])?.message
 					}
+					fallbackError={
+						getFieldError(["inTextTranslateModel", "fallback"])?.message
+					}
+					fallbackThinkingError={
+						getFieldError([
+							"inTextTranslateModel",
+							"fallback",
+							"thinkingBudget",
+						])?.message
+					}
 					onChange={(value) => setLocalSettings("inTextTranslateModel", value)}
 				/>
 
@@ -235,6 +245,16 @@ export default (props: { navId: string }) => {
 					error={getFieldError(["floatingTranslateModel"])?.message}
 					thinkingError={
 						getFieldError(["floatingTranslateModel", "thinkingBudget"])?.message
+					}
+					fallbackError={
+						getFieldError(["floatingTranslateModel", "fallback"])?.message
+					}
+					fallbackThinkingError={
+						getFieldError([
+							"floatingTranslateModel",
+							"fallback",
+							"thinkingBudget",
+						])?.message
 					}
 					onChange={(value) =>
 						setLocalSettings("floatingTranslateModel", value)
@@ -250,6 +270,16 @@ export default (props: { navId: string }) => {
 					thinkingError={
 						getFieldError(["floatingExplainModel", "thinkingBudget"])?.message
 					}
+					fallbackError={
+						getFieldError(["floatingExplainModel", "fallback"])?.message
+					}
+					fallbackThinkingError={
+						getFieldError([
+							"floatingExplainModel",
+							"fallback",
+							"thinkingBudget",
+						])?.message
+					}
 					onChange={(value) => setLocalSettings("floatingExplainModel", value)}
 				/>
 
@@ -261,6 +291,13 @@ export default (props: { navId: string }) => {
 					error={getFieldError(["inputTranslateModel"])?.message}
 					thinkingError={
 						getFieldError(["inputTranslateModel", "thinkingBudget"])?.message
+					}
+					fallbackError={
+						getFieldError(["inputTranslateModel", "fallback"])?.message
+					}
+					fallbackThinkingError={
+						getFieldError(["inputTranslateModel", "fallback", "thinkingBudget"])
+							?.message
 					}
 					onChange={(value) => setLocalSettings("inputTranslateModel", value)}
 				/>

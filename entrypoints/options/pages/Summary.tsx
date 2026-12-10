@@ -85,6 +85,11 @@ export default (props: { navId: string }) => {
 					thinkingError={
 						getFieldError(["summaryModel", "thinkingBudget"])?.message
 					}
+					fallbackError={getFieldError(["summaryModel", "fallback"])?.message}
+					fallbackThinkingError={
+						getFieldError(["summaryModel", "fallback", "thinkingBudget"])
+							?.message
+					}
 					onChange={(value) => setLocalSettings("summaryModel", value)}
 				/>
 				<ModelSelectionFields
@@ -96,6 +101,13 @@ export default (props: { navId: string }) => {
 					error={getFieldError(["pageContextModel"])?.message}
 					thinkingError={
 						getFieldError(["pageContextModel", "thinkingBudget"])?.message
+					}
+					fallbackError={
+						getFieldError(["pageContextModel", "fallback"])?.message
+					}
+					fallbackThinkingError={
+						getFieldError(["pageContextModel", "fallback", "thinkingBudget"])
+							?.message
 					}
 					onChange={(value) => setLocalSettings("pageContextModel", value)}
 				/>

@@ -71,13 +71,19 @@ test("binds effort to each model, remembers prior per-model effort, and hides ef
 	};
 	const selects = () => [...host.querySelectorAll("select")];
 
-	// Initial model shows only its configured supported thinking levels.
-	expect(selects()).toHaveLength(2);
-	expect(selects().map((select) => select.value)).toEqual([MODEL, "low"]);
+	// Initial model shows primary + primary effort + fallback (empty by default).
+	expect(selects()).toHaveLength(3);
+	expect(selects().map((select) => select.value)).toEqual([MODEL, "low", ""]);
 	expect([...selects()[1].options].map((option) => option.value)).toEqual([
 		"off",
 		"low",
 		"high",
+	]);
+	// Fallback options exclude the currently selected primary model.
+	expect([...selects()[2].options].map((option) => option.value)).toEqual([
+		"",
+		OTHER,
+		PLAIN,
 	]);
 
 	// Switching to a never-configured model uses that model's default (first supported).
@@ -87,6 +93,11 @@ test("binds effort to each model, remembers prior per-model effort, and hides ef
 	expect([...selects()[1].options].map((option) => option.value)).toEqual([
 		"medium",
 		"high",
+	]);
+	expect([...selects()[2].options].map((option) => option.value)).toEqual([
+		"",
+		MODEL,
+		PLAIN,
 	]);
 
 	// Update OTHER's effort to "high", then switch back to MODEL -> restores "low".
@@ -99,12 +110,39 @@ test("binds effort to each model, remembers prior per-model effort, and hides ef
 	change(selects()[0], OTHER);
 	expect(state.model?.thinkingBudget).toBe("high");
 
-	// Switching to a model with no supported thinking levels hides the effort picker.
+	// Switching to a model with no supported thinking levels hides primary effort picker
+	// while keeping the fallback picker visible.
 	change(selects()[0], PLAIN);
-	expect(selects()).toHaveLength(1);
+	expect(selects()).toHaveLength(2);
 	expect(state.model?.thinkingBudget).toBeUndefined();
 
-	// Clearing selection removes the model.
+	// Selecting a fallback model with thinking budgets renders fallback effort picker.
+	change(selects()[1], OTHER);
+	expect(selects()).toHaveLength(3);
+	expect(state.model?.fallback?.modelId).toBe(OTHER);
+	expect(state.model?.fallback?.thinkingBudget).toBe("medium");
+	change(selects()[2], "high");
+	expect(state.model?.fallback?.thinkingBudget).toBe("high");
+
+	// Switching primary to MODEL preserves the OTHER fallback and its effort.
+	change(selects()[0], MODEL);
+	expect(state.model?.fallback?.modelId).toBe(OTHER);
+	expect(state.model?.fallback?.thinkingBudget).toBe("high");
+	expect(selects()).toHaveLength(4);
+
+	// Switching primary to the current fallback (OTHER) clears fallback automatically.
+	change(selects()[0], OTHER);
+	expect(state.model?.fallback).toBeUndefined();
+	expect(selects()).toHaveLength(3);
+
+	// Setting fallback to MODEL then clearing to "" explicitly removes fallback in store.
+	change(selects()[2], MODEL);
+	expect(state.model?.fallback?.modelId).toBe(MODEL);
+	change(selects()[2], "");
+	expect(state.model?.fallback).toBeUndefined();
+	expect(selects()).toHaveLength(3);
+
+	// Clearing primary selection removes the model and hides the fallback picker.
 	change(selects()[0], "");
 	expect(selects()).toHaveLength(1);
 	expect(state.model).toBeUndefined();

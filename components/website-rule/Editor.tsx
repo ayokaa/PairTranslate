@@ -19,6 +19,8 @@ import {
 	getSupportedThinkingBudgets,
 	resolveLLMModel,
 	resolveThinkingBudget,
+	selectFallbackModelSelection,
+	selectFallbackModelThinkingBudget,
 	selectLLMModelOptions,
 	selectModelSelection,
 	selectModelThinkingBudget,
@@ -76,6 +78,20 @@ export const WebsiteRuleEditor = (props: Props) => {
 
 	const selectedModel = createMemo(() =>
 		resolveLLMModel(settings.services, local.inTextTranslateModel?.modelId),
+	);
+	const fallbackModelOptions = createMemo<SelectOption[]>(() => [
+		{ value: "", label: t("settings.modelSelection.noFallback") },
+		...modelOptions().filter(
+			(option) =>
+				option.value !== "default" &&
+				option.value !== local.inTextTranslateModel?.modelId,
+		),
+	]);
+	const selectedFallbackModel = createMemo(() =>
+		resolveLLMModel(
+			settings.services,
+			local.inTextTranslateModel?.fallback?.modelId,
+		),
 	);
 
 	const sourceLanguageOptions = createMemo<SelectOption[]>(() => [
@@ -375,6 +391,69 @@ export const WebsiteRuleEditor = (props: Props) => {
 								)}
 							/>
 						</FormField>
+					</Show>
+					<Show
+						when={
+							!props.compact && Boolean(local.inTextTranslateModel?.modelId)
+						}
+					>
+						<div class="flex flex-col gap-3 border-l-2 border-base-300 pl-3">
+							<FormField
+								label={t("settings.modelSelection.fallbackModel")}
+								helperText={t("settings.modelSelection.fallbackModelDesc")}
+							>
+								<Select
+									value={local.inTextTranslateModel?.fallback?.modelId ?? ""}
+									onChange={(e) => {
+										const value = e.currentTarget.value || undefined;
+										setLocal(
+											"inTextTranslateModel",
+											selectFallbackModelSelection(
+												settings.services,
+												local.inTextTranslateModel,
+												value,
+											),
+										);
+									}}
+									options={fallbackModelOptions()}
+								/>
+							</FormField>
+							<Show
+								when={
+									getSupportedThinkingBudgets(selectedFallbackModel()?.model)
+										.length > 0
+								}
+							>
+								<FormField
+									label={t("settings.modelSelection.fallbackThinkingBudget")}
+								>
+									<Select
+										value={
+											resolveThinkingBudget(
+												settings.services,
+												local.inTextTranslateModel?.fallback,
+											) ?? ""
+										}
+										onChange={(event) => {
+											const value = event.currentTarget.value as ThinkingBudget;
+											if (!value) return;
+											setLocal(
+												"inTextTranslateModel",
+												selectFallbackModelThinkingBudget(
+													local.inTextTranslateModel,
+													value,
+												),
+											);
+										}}
+										options={thinkingBudgetOptions(
+											getSupportedThinkingBudgets(
+												selectedFallbackModel()?.model,
+											),
+										)}
+									/>
+								</FormField>
+							</Show>
+						</div>
 					</Show>
 				</div>
 			</div>

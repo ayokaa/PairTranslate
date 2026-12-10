@@ -9,6 +9,7 @@ import { getMarkdownFromSection } from "~/utils/markdown";
 import { DEFAULT_DOM_LISTENER } from "~/utils/parser";
 import { waitRpc } from "~/utils/rpc/wxt-def";
 import { getSettings, listenSettings } from "~/utils/settings/helper";
+import { snapshotModelSelection } from "~/utils/settings/model-selection";
 import {
 	resolveLLMModel,
 	resolveThinkingBudget,
@@ -177,9 +178,23 @@ async function analyzePage(
 	const settings = await getSettings();
 	const selection = settings.webAdaptation.model;
 	const resolvedModel = resolveLLMModel(settings.services, selection?.modelId);
-	if (!selection || !resolvedModel) return "noModel";
-	const modelId = selection.modelId;
-	const thinkingBudget = resolveThinkingBudget(settings.services, selection);
+	const fallbackSelection = selection?.fallback;
+	const resolvedFallback = resolveLLMModel(
+		settings.services,
+		fallbackSelection?.modelId,
+	);
+	const effectiveSelection = resolvedModel
+		? selection
+		: resolvedFallback
+			? fallbackSelection
+			: undefined;
+	if (!selection || !effectiveSelection) return "noModel";
+	const modelRequest = snapshotModelSelection(selection);
+	const modelId = effectiveSelection.modelId;
+	const thinkingBudget = resolveThinkingBudget(
+		settings.services,
+		effectiveSelection,
+	);
 	if (source === "automatic" && !settings.webAdaptation.autoEnabled)
 		return "unchanged";
 	const rules = parseAdaptationRules(settings.webAdaptation.rules);
@@ -261,7 +276,7 @@ async function analyzePage(
 		const response = await window.rpc.unary(
 			{},
 			{
-				...selection,
+				...modelRequest,
 				promptId: PROMPT_ID.webAdaptation,
 				srcLang: "auto",
 				dstLang,

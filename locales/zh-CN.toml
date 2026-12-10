@@ -280,6 +280,10 @@ selectionTranslateHintSuffix = "+ 鼠标点击/拖动进行翻译"
 [settings.modelSelection]
 thinkingBudget = "思考强度"
 modelDefault = "模型默认"
+fallbackModel = "备用模型"
+fallbackModelDesc = "可选；主模型请求失败时自动回退到此模型"
+fallbackThinkingBudget = "备用模型思考强度"
+noFallback = "无"
 
 [settings.summary]
 summaryDefaultPinned = "默认固定摘要窗口"

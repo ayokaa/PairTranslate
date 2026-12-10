@@ -63,9 +63,11 @@ import {
 } from "~/utils/translate";
 import {
 	createTranslationResponse,
+	getIdenticalTranslationSkipped,
 	shouldSkipSameLanguage,
 	skippedForPayload,
 	type TranslationResponse,
+	type TranslationStreamChunk,
 } from "~/utils/translation-result";
 import {
 	type ModelUsageDelta,
@@ -321,11 +323,33 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		  }
 		| ({ kind: "llm" } & ResolvedLLMTarget);
 
+	const isAbortError = (error: unknown, signal?: AbortSignal): boolean =>
+		Boolean(signal?.aborted) ||
+		(error instanceof Error && error.name === "AbortError") ||
+		(typeof error === "object" &&
+			error !== null &&
+			(error as { name?: unknown }).name === "AbortError");
+
+	const shouldFallbackOnError = (
+		error: unknown,
+		signal?: AbortSignal,
+	): boolean => {
+		if (isAbortError(error, signal)) return false;
+		if (
+			typeof error === "object" &&
+			error !== null &&
+			(error as { type?: unknown }).type === TranslateErrorType.INVALID_PROMPT
+		) {
+			return false;
+		}
+		return true;
+	};
+
 	// modelId may be a traditional service UUID or an LLM model UUID.
-	const resolveTarget = (
+	const tryResolveTarget = (
 		modelId: string,
 		thinkingBudget?: ThinkingBudget,
-	): ServiceTarget => {
+	): ServiceTarget | undefined => {
 		const direct = settings.services[modelId];
 		if (direct?.type === "traditional") {
 			return { kind: "traditional", service: direct };
@@ -341,10 +365,39 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				}),
 			};
 		}
+		return undefined;
+	};
+
+	const resolveTarget = (
+		modelId: string,
+		thinkingBudget?: ThinkingBudget,
+	): ServiceTarget => {
+		const target = tryResolveTarget(modelId, thinkingBudget);
+		if (target) return target;
 		throw createTranslateError(
 			TranslateErrorType.MODEL_NOT_FOUND,
 			`Model ${modelId} not found. Please check your settings.`,
 		);
+	};
+
+	const resolveFallbackOptions = (
+		options: TranslateOptions,
+	): TranslateOptions | undefined => {
+		const fallback = options.fallback;
+		if (!fallback?.modelId || fallback.modelId === options.modelId) {
+			return undefined;
+		}
+		// Only fall back to a target that currently exists in settings so a
+		// deleted fallback never masks the primary model's real error.
+		if (!tryResolveTarget(fallback.modelId, fallback.thinkingBudget)) {
+			return undefined;
+		}
+		return {
+			...options,
+			modelId: fallback.modelId,
+			thinkingBudget: fallback.thinkingBudget,
+			fallback: undefined,
+		};
 	};
 
 	const getPrompt = (promptId: string): CompiledPrompt => {
@@ -1370,6 +1423,234 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		};
 	};
 
+	const runUnaryOnce = async (
+		ctx: TranslateContext,
+		options: TranslateOptions,
+		payload: TranslatePayload,
+		signal?: AbortSignal,
+		prepared?: PreparedUnary,
+	): Promise<TranslationResponse<unknown>> => {
+		const resolvedPrepared =
+			prepared ??
+			(options.cleanCache
+				? undefined
+				: await prepareUnary(ctx, options, payload));
+		if (resolvedPrepared) {
+			if (resolvedPrepared.skip) {
+				return skippedUnaryResponse(resolvedPrepared.payload, options.promptId);
+			}
+			const served = await cachedUnaryResponse(options, resolvedPrepared);
+			if (served) return served;
+		}
+
+		const target = resolveTarget(options.modelId, options.thinkingBudget);
+		const prompt =
+			target.kind === "llm" ? getPrompt(options.promptId) : undefined;
+		const normalized = prompt
+			? normalizePromptInput(prompt, payload)
+			: (payload ?? "");
+		const queueConfig = getQueueConfig(options.modelId);
+		// Clamp estimated tokens to the bucket capacity so an oversized batch
+		// or page snapshot never starves the queue indefinitely.
+		const estimated = Math.min(
+			estimateTokens(normalized),
+			queueConfig.tokensPerMinute,
+		);
+		const queue = queueHub.queue(options.modelId);
+		return queue.enqueueUnary(
+			() => executeUnary(ctx, options, payload, signal, resolvedPrepared),
+			estimated,
+			signal,
+		);
+	};
+
+	const mergePartialThinCacheFallback = (
+		payloadArray: string[],
+		thinCacheState: ThinCacheState,
+		fallbackResp: TranslationResponse<unknown>,
+		promptId: string,
+	): TranslationResponse<unknown> => {
+		const mergedOutput = thinCacheState.values.slice();
+		const fallbackOutputs = Array.isArray(fallbackResp.output)
+			? fallbackResp.output
+			: [fallbackResp.output];
+		const fallbackSkipped = Array.isArray(fallbackResp.skipped)
+			? fallbackResp.skipped
+			: thinCacheState.missing.map(() => fallbackResp.skipped === true);
+		let mergedErrors: (string | undefined)[] | undefined;
+
+		thinCacheState.missing.forEach((origIndex, pos) => {
+			mergedOutput[origIndex] =
+				fallbackOutputs[pos] !== undefined ? String(fallbackOutputs[pos]) : "";
+			const itemError = fallbackResp.errors?.[pos];
+			if (itemError) {
+				mergedErrors ??= new Array<string | undefined>(
+					payloadArray.length,
+				).fill(undefined);
+				mergedErrors[origIndex] = itemError;
+			}
+		});
+
+		const defaultSkipped = getIdenticalTranslationSkipped(
+			payloadArray,
+			mergedOutput,
+			promptId,
+			mergedErrors,
+		);
+		const mergedSkipped = Array.isArray(defaultSkipped)
+			? defaultSkipped.slice()
+			: payloadArray.map(() => defaultSkipped === true);
+		thinCacheState.missing.forEach((origIndex, pos) => {
+			if (fallbackSkipped[pos] !== undefined) {
+				mergedSkipped[origIndex] = fallbackSkipped[pos] === true;
+			}
+		});
+
+		return createTranslationResponse(payloadArray, mergedOutput, promptId, {
+			reasoning: fallbackResp.reasoning,
+			skipped: mergedSkipped,
+			errors: mergedErrors,
+		});
+	};
+
+	async function* runStreamOnce(
+		ctx: TranslateContext,
+		options: TranslateOptions,
+		payload: TranslatePayload,
+		rawText: string | string[] | undefined,
+		detectedSrcLang: string | undefined,
+		signal?: AbortSignal,
+	): AsyncGenerator<TranslationStreamChunk, void, unknown> {
+		const modelId = options.modelId;
+		const promptId = options.promptId;
+		const target = resolveTarget(modelId, options.thinkingBudget);
+		const compiledPrompt =
+			target.kind === "llm" ? getPrompt(promptId) : undefined;
+		const normalized =
+			target.kind === "llm" && compiledPrompt
+				? normalizePromptInput(compiledPrompt, payload)
+				: payload;
+
+		debugLog("stream/start", {
+			modelId,
+			promptId,
+			cleanCache: Boolean(options.cleanCache),
+		});
+
+		const effectiveSrcLang =
+			target.kind === "llm" && detectedSrcLang
+				? detectedSrcLang
+				: options.srcLang;
+
+		// Argument order must match `computeCacheKey(promptId, modelId, ...)`
+		// so stream results share keys with the unary/thin-cache paths.
+		const cacheKey = await computeCacheKey(
+			promptId,
+			modelId,
+			rawText,
+			ctx,
+			effectiveSrcLang,
+			options.dstLang,
+			target.kind === "llm" ? target.thinkingBudget : undefined,
+		);
+		if (options.cleanCache) {
+			await resultCache.del(cacheKey);
+		} else {
+			const cached = await getCacheEntry(cacheKey);
+			const cachedValue = cached?.output;
+			if (cachedValue !== undefined) {
+				await applyDebugLatency();
+				debugLog("stream/cache-hit", {
+					modelId,
+					promptId,
+				});
+				recordTranslationStats({
+					cacheHits: savedEntryCount(cachedValue),
+					chars: payloadChars(payload),
+				});
+				yield {
+					content:
+						typeof cachedValue === "string"
+							? cachedValue
+							: toStreamChunk(cachedValue),
+				};
+				if (cached?.reasoning) {
+					yield { reasoning: cached.reasoning };
+				}
+				return;
+			}
+		}
+		const queueConfig = getQueueConfig(modelId);
+		const queue = queueHub.queue(modelId);
+		const estimated = Math.min(
+			estimateTokens(normalized),
+			queueConfig.tokensPerMinute,
+		);
+		const finalStep = compiledPrompt?.steps.at(-1);
+		let traditionalResult: string[] | undefined;
+		const streamRunner =
+			target.kind === "llm"
+				? runLLMStream(
+						target,
+						compiledPrompt ?? getPrompt(promptId),
+						normalized,
+						ctx,
+						effectiveSrcLang,
+						options.dstLang,
+						signal,
+					)
+				: runTraditionalStream(
+						target.service,
+						normalized,
+						effectiveSrcLang,
+						options.dstLang,
+						(result) => {
+							traditionalResult = result;
+						},
+						signal,
+					);
+		const iterator = await queue.enqueueStream(streamRunner, estimated, signal);
+		let translationAggregate = "";
+		let reasoningAggregate = "";
+		try {
+			for await (const chunk of iterator) {
+				if (!chunk) continue;
+				if (chunk.content) {
+					translationAggregate += chunk.content;
+				}
+				if (chunk.reasoning) {
+					reasoningAggregate += chunk.reasoning;
+				}
+				yield chunk;
+			}
+			if (target.kind === "llm") {
+				const normalizedOutput = normalizeStreamAggregate(
+					finalStep,
+					translationAggregate,
+				);
+				await setCacheEntry(cacheKey, {
+					output: normalizedOutput,
+					reasoning: reasoningAggregate || undefined,
+				});
+			} else if (traditionalResult) {
+				await setCacheEntry(cacheKey, {
+					output: Array.isArray(payload)
+						? traditionalResult
+						: traditionalResult[0],
+				});
+			}
+			debugLog("stream/complete", {
+				modelId,
+				promptId,
+				aggregatedSize: translationAggregate.length,
+				reasoningSize: reasoningAggregate.length,
+			});
+		} finally {
+			// Also close on an early consumer return, not just explicit aborts.
+			await iterator.return(undefined);
+		}
+	}
+
 	return {
 		async cachedUnary(
 			ctx: TranslateContext,
@@ -1379,6 +1660,12 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			// A miss must never generate a translation without its page context.
 			// Partial hits are counted by unary() when that batch is translated.
 			if (options.cleanCache) return null;
+			if (
+				!tryResolveTarget(options.modelId, options.thinkingBudget) &&
+				resolveFallbackOptions(options)
+			) {
+				return null;
+			}
 			const prepared = await prepareUnary(ctx, options, text, false);
 			if (prepared.skip) {
 				return skippedUnaryResponse(prepared.payload, options.promptId);
@@ -1408,36 +1695,49 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			// bucket. `stream()` has always short-circuited here; unary now does the
 			// same. `cleanCache` is a forced re-translation, so it skips the lookup
 			// (and its deletes) entirely and always goes through the queue.
-			const prepared = options.cleanCache
-				? undefined
-				: await prepareUnary(ctx, options, payload);
-			if (prepared) {
-				if (prepared.skip) {
-					return skippedUnaryResponse(prepared.payload, options.promptId);
+			let prepared: PreparedUnary | undefined;
+			try {
+				if (!options.cleanCache) {
+					prepared = await prepareUnary(ctx, options, payload);
 				}
-				const served = await cachedUnaryResponse(options, prepared);
-				if (served) return served;
+				return await runUnaryOnce(ctx, options, payload, signal, prepared);
+			} catch (error) {
+				const fallbackOptions = resolveFallbackOptions(options);
+				if (!fallbackOptions || !shouldFallbackOnError(error, signal)) {
+					throw error;
+				}
+				debugLog("unary/fallback", {
+					from: options.modelId,
+					to: fallbackOptions.modelId,
+					promptId: options.promptId,
+					error,
+				});
+				if (
+					prepared &&
+					!prepared.skip &&
+					prepared.thinCacheState &&
+					prepared.payloadArray &&
+					prepared.thinCacheState.missing.length < prepared.payloadArray.length
+				) {
+					const payloadArray = prepared.payloadArray;
+					const missingTexts = prepared.thinCacheState.missing.map(
+						(index) => payloadArray[index] ?? "",
+					);
+					const fallbackResp = await runUnaryOnce(
+						ctx,
+						fallbackOptions,
+						missingTexts,
+						signal,
+					);
+					return mergePartialThinCacheFallback(
+						payloadArray,
+						prepared.thinCacheState,
+						fallbackResp,
+						options.promptId,
+					);
+				}
+				return runUnaryOnce(ctx, fallbackOptions, payload, signal);
 			}
-
-			const target = resolveTarget(options.modelId, options.thinkingBudget);
-			const prompt =
-				target.kind === "llm" ? getPrompt(options.promptId) : undefined;
-			const normalized = prompt
-				? normalizePromptInput(prompt, payload)
-				: (payload ?? "");
-			const queueConfig = getQueueConfig(options.modelId);
-			// Clamp estimated tokens to the bucket capacity so an oversized batch
-			// or page snapshot never starves the queue indefinitely.
-			const estimated = Math.min(
-				estimateTokens(normalized),
-				queueConfig.tokensPerMinute,
-			);
-			const queue = queueHub.queue(options.modelId);
-			return queue.enqueueUnary(
-				() => executeUnary(ctx, options, payload, signal, prepared),
-				estimated,
-				signal,
-			);
 		},
 		stream(
 			ctx: TranslateContext,
@@ -1446,25 +1746,11 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			_meta?: unknown,
 			signal?: AbortSignal,
 		) {
-			const modelId = options.modelId;
-			const promptId = options.promptId;
-			const target = resolveTarget(modelId, options.thinkingBudget);
 			const payload = text ?? "";
-			const compiledPrompt =
-				target.kind === "llm" ? getPrompt(promptId) : undefined;
-			const normalized =
-				target.kind === "llm" && compiledPrompt
-					? normalizePromptInput(compiledPrompt, payload)
-					: payload;
-
-			debugLog("stream/start", {
-				modelId,
-				promptId,
-				cleanCache: Boolean(options.cleanCache),
-			});
+			const promptId = options.promptId;
 			return (async function* () {
-				let effectiveSrcLang = options.srcLang;
-				if (effectiveSrcLang === "auto") {
+				let detectedSrcLang: string | undefined;
+				if (options.srcLang === "auto") {
 					const sample = Array.isArray(payload)
 						? (payload.find((entry) => entry.length > 0) ?? "")
 						: payload;
@@ -1479,121 +1765,49 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 							yield { content: "", skipped: true };
 							return;
 						}
-						if (target.kind === "llm") {
-							effectiveSrcLang = resolved.srcLang;
-						}
+						detectedSrcLang = resolved.srcLang;
 					}
 				}
-				// Argument order must match `computeCacheKey(promptId, modelId, ...)`
-				// so stream results share keys with the unary/thin-cache paths.
-				const cacheKey = await computeCacheKey(
-					promptId,
-					modelId,
-					text,
-					ctx,
-					effectiveSrcLang,
-					options.dstLang,
-					target.kind === "llm" ? target.thinkingBudget : undefined,
-				);
-				if (options.cleanCache) {
-					await resultCache.del(cacheKey);
-				} else {
-					const cached = await getCacheEntry(cacheKey);
-					const cachedValue = cached?.output;
-					if (cachedValue !== undefined) {
-						await applyDebugLatency();
-						debugLog("stream/cache-hit", {
-							modelId,
-							promptId,
-						});
-						recordTranslationStats({
-							cacheHits: savedEntryCount(cachedValue),
-							chars: payloadChars(payload),
-						});
-						yield {
-							content:
-								typeof cachedValue === "string"
-									? cachedValue
-									: toStreamChunk(cachedValue),
-						};
-						if (cached?.reasoning) {
-							yield { reasoning: cached.reasoning };
-						}
-						return;
-					}
-				}
-				const queueConfig = getQueueConfig(modelId);
-				const queue = queueHub.queue(modelId);
-				const estimated = Math.min(
-					estimateTokens(normalized),
-					queueConfig.tokensPerMinute,
-				);
-				const finalStep = compiledPrompt?.steps.at(-1);
-				let traditionalResult: string[] | undefined;
-				const streamRunner =
-					target.kind === "llm"
-						? runLLMStream(
-								target,
-								compiledPrompt ?? getPrompt(promptId),
-								normalized,
-								ctx,
-								effectiveSrcLang,
-								options.dstLang,
-								signal,
-							)
-						: runTraditionalStream(
-								target.service,
-								normalized,
-								effectiveSrcLang,
-								options.dstLang,
-								(result) => {
-									traditionalResult = result;
-								},
-								signal,
-							);
-				const iterator = await queue.enqueueStream(
-					streamRunner,
-					estimated,
-					signal,
-				);
-				let translationAggregate = "";
-				let reasoningAggregate = "";
+
+				let emitted = false;
 				try {
-					for await (const chunk of iterator) {
-						if (!chunk) continue;
-						if (chunk.content) {
-							translationAggregate += chunk.content;
-						}
-						if (chunk.reasoning) {
-							reasoningAggregate += chunk.reasoning;
+					for await (const chunk of runStreamOnce(
+						ctx,
+						options,
+						payload,
+						text,
+						detectedSrcLang,
+						signal,
+					)) {
+						if (chunk.content || chunk.reasoning) {
+							emitted = true;
 						}
 						yield chunk;
 					}
-					if (target.kind === "llm") {
-						const normalizedOutput = normalizeStreamAggregate(
-							finalStep,
-							translationAggregate,
-						);
-						await setCacheEntry(cacheKey, {
-							output: normalizedOutput,
-							reasoning: reasoningAggregate || undefined,
-						});
-					} else if (traditionalResult) {
-						await setCacheEntry(cacheKey, {
-							output: Array.isArray(payload)
-								? traditionalResult
-								: traditionalResult[0],
-						});
+					return;
+				} catch (error) {
+					const fallbackOptions = resolveFallbackOptions(options);
+					if (!fallbackOptions || !shouldFallbackOnError(error, signal)) {
+						throw error;
 					}
-					debugLog("stream/complete", {
-						modelId,
+					debugLog("stream/fallback", {
+						from: options.modelId,
+						to: fallbackOptions.modelId,
 						promptId,
-						aggregatedSize: translationAggregate.length,
-						reasoningSize: reasoningAggregate.length,
+						emitted,
+						error,
 					});
-				} finally {
-					// Also close on an early consumer return, not just explicit aborts.
-					await iterator.return(undefined);
+					if (emitted) {
+						yield { reset: true };
+					}
+					yield* runStreamOnce(
+						ctx,
+						fallbackOptions,
+						payload,
+						text,
+						detectedSrcLang,
+						signal,
+					);
 				}
 			})();
 		},

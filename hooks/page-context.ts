@@ -3,7 +3,10 @@ import { PROMPT_ID } from "~/utils/constants";
 import { getPageContext } from "~/utils/page-context";
 import { createLogger } from "~/utils/rpc/logger";
 import type { ServicesSettings } from "~/utils/settings/def";
-import type { ModelSelectionSettings } from "~/utils/settings/model-selection";
+import {
+	type ModelSelectionSettings,
+	snapshotModelSelection,
+} from "~/utils/settings/model-selection";
 import { resolveThinkingBudget } from "~/utils/settings/services";
 import { extractPageContent } from "~/utils/summary/extract";
 import type { TranslateContext } from "~/utils/types";
@@ -46,7 +49,9 @@ const cacheKey = (
 	dstLang: string,
 ) => {
 	const thinkingBudget = resolveThinkingBudget(services, model);
-	return `url:${stripFragment(url)} model:${model.modelId} thinking:${thinkingBudget ?? ""} src:${srcLang} dst:${dstLang}`;
+	const fallback = model.fallback;
+	const fallbackThinking = resolveThinkingBudget(services, fallback);
+	return `url:${stripFragment(url)} model:${model.modelId} thinking:${thinkingBudget ?? ""} fallback:${fallback?.modelId ?? ""}:${fallbackThinking ?? ""} src:${srcLang} dst:${dstLang}`;
 };
 
 const truncateToLength = (content: string, maxLength: number): string => {
@@ -91,9 +96,10 @@ export const ensurePageContext = async (options: {
 	url?: string;
 }): Promise<string | undefined> => {
 	const url = options.url ?? window.location.href;
+	const modelRequest = snapshotModelSelection(options.model);
 	const key = cacheKey(
 		url,
-		options.model,
+		modelRequest,
 		options.services,
 		options.srcLang,
 		options.dstLang,
@@ -116,7 +122,7 @@ export const ensurePageContext = async (options: {
 			const resp = await window.rpc.unary(
 				ctx,
 				{
-					...options.model,
+					...modelRequest,
 					promptId: PROMPT_ID.pageContext,
 					srcLang: options.srcLang,
 					dstLang: options.dstLang,
