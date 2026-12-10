@@ -9,12 +9,14 @@ import type {
 } from "~/utils/llm";
 import { LLMError, LLMErrorType } from "~/utils/llm/types";
 import type { SettingsSchema } from "~/utils/settings";
+import type { TranslationParams } from "~/utils/translate";
 import type { TranslateContext } from "~/utils/types";
 
 const PRIMARY_MODEL_ID = "11111111-1111-4111-8111-111111111111";
 const FALLBACK_MODEL_ID = "22222222-2222-4222-8222-222222222222";
 const SERVICE_ID = "33333333-3333-4333-8333-333333333333";
 const DELETED_MODEL_ID = "44444444-4444-4444-8444-444444444444";
+const TRADITIONAL_SERVICE_ID = "55555555-5555-4555-8555-555555555555";
 const SRC = "en";
 const DST = "zh-CN";
 const ctx: TranslateContext = {
@@ -115,6 +117,13 @@ const fakeClient: LLMClient = {
 };
 mock.module("~/utils/llm", () => ({ createLLMClient: () => fakeClient }));
 
+const translateTraditional = mock(
+	async (_service: string, _config: unknown, params: TranslationParams) => ({
+		translatedText: params.text.map((text) => `备译:${text}`),
+	}),
+);
+mock.module("~/utils/translate", () => ({ translate: translateTraditional }));
+
 const { generateDefaultSettings } = await import("~/utils/settings/default");
 
 function makeSettings(): SettingsSchema {
@@ -164,6 +173,7 @@ beforeEach(() => {
 	activeSettings = makeSettings();
 	settingsListeners.clear();
 	cacheEntries.clear();
+	translateTraditional.mockClear();
 	for (const key of Object.keys(statsStore)) delete statsStore[key];
 });
 
@@ -288,6 +298,46 @@ test("unary does not fall back on AbortError", async () => {
 		),
 	).rejects.toThrow("Aborted");
 	expect(seen).toEqual(["primary-model"]);
+});
+
+test("cancelling a unary request does not degrade a healthy primary queue", async () => {
+	const controller = new AbortController();
+	const reason = new DOMException("Aborted", "AbortError");
+	let cancelled = false;
+	chatHandler = async (request) => {
+		if (!cancelled) {
+			cancelled = true;
+			controller.abort(reason);
+			throw new LLMError(
+				LLMErrorType.API_ERROR,
+				"Request was aborted",
+				"openai",
+			);
+		}
+		return { output: request.model, content: request.model };
+	};
+	const { unary } = await createTranslateService();
+	const unaryWithSignal = unary as (
+		context: TranslateContext,
+		options: Parameters<typeof unary>[1],
+		text?: string | string[],
+		meta?: unknown,
+		signal?: AbortSignal,
+	) => ReturnType<typeof unary>;
+	const options = {
+		modelId: PRIMARY_MODEL_ID,
+		fallback: { modelId: FALLBACK_MODEL_ID },
+		promptId: PROMPT_ID.translate,
+		srcLang: SRC,
+		dstLang: DST,
+	};
+
+	await expect(
+		unaryWithSignal(ctx, options, "Cancelled", undefined, controller.signal),
+	).rejects.toBe(reason);
+	expect((await unary(ctx, options, "Next request")).output).toBe(
+		"primary-model",
+	);
 });
 
 test("deleted fallback preserves the primary model's real error", async () => {
@@ -593,6 +643,41 @@ test("fallback sub-batches oversized arrays by fallback maxBatchSize and maxToke
 	expect(partial.errors?.[1]).toBeUndefined();
 	expect(partial.errors?.[2]).toContain("sub-batch 2 failed");
 	expect(partial.errors?.[3]).toContain("sub-batch 2 failed");
+});
+
+test("traditional fallback sub-batches inherit the whole-batch language decision", async () => {
+	const settings = makeSettings();
+	settings.services[TRADITIONAL_SERVICE_ID] = {
+		type: "traditional",
+		name: "Traditional fallback",
+		apiSpec: "google",
+		queue: { maxBatchSize: 1 },
+	};
+	activeSettings = settings;
+	chatHandler = async () => {
+		throw new LLMError(LLMErrorType.RATE_LIMIT_ERROR, "429", "openai");
+	};
+	const { unary } = await createTranslateService();
+	const options = {
+		modelId: PRIMARY_MODEL_ID,
+		fallback: { modelId: TRADITIONAL_SERVICE_ID },
+		promptId: PROMPT_ID.batchTranslate,
+		thinCache: true,
+		srcLang: "auto",
+		dstLang: DST,
+	};
+	const english =
+		"This browser extension translates the contents of web pages. It displays translations next to the original text so readers can compare both versions.";
+	const chinese = "读者可以同时查看原文和译文。";
+	const texts = [english, chinese];
+
+	const result = await unary(ctx, options, texts);
+	expect(result.output).toEqual(texts.map((text) => `备译:${text}`));
+	expect(translateTraditional).toHaveBeenCalledTimes(2);
+	for (const [, , params] of translateTraditional.mock.calls) {
+		expect(params.text).toHaveLength(1);
+		expect(params.sourceLang).toBe("auto");
+	}
 });
 
 test("updating primary service credentials resets fallback cooldown while unrelated settings do not", async () => {

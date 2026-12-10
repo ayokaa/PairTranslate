@@ -1053,13 +1053,21 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 	};
 
 	type PreparedUnary = SkippedUnary | ResolvedUnary;
+	type UnaryPreparationOptions = {
+		recordHits?: boolean;
+		skipWholeBatchCache?: boolean;
+		skipSourceLanguageDetection?: boolean;
+	};
 
 	const prepareUnary = async (
 		ctx: TranslateContext,
 		options: TranslateOptions,
 		text: string | string[] | undefined,
-		recordHits = true,
-		skipWholeBatchCache = false,
+		{
+			recordHits = true,
+			skipWholeBatchCache = false,
+			skipSourceLanguageDetection = false,
+		}: UnaryPreparationOptions = {},
 	): Promise<PreparedUnary> => {
 		const modelId = options.modelId;
 		const promptId = options.promptId;
@@ -1081,7 +1089,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				(target.kind === "llm" && compiled?.input === "stringArray"));
 
 		let effectiveSrcLang = options.srcLang;
-		if (effectiveSrcLang === "auto") {
+		if (effectiveSrcLang === "auto" && !skipSourceLanguageDetection) {
 			// Sample the whole batch, not just its first segment. A 20-50 character
 			// headline is a coin flip for the n-gram detector (a batch of real HN
 			// titles had one entry detected as Polish and another only correct at
@@ -1262,10 +1270,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		signal?: AbortSignal,
 		/** Reuse a cache state the caller already read, instead of reading it again. */
 		prepared?: PreparedUnary,
-		execOptions?: {
-			maxRetries?: number;
-			skipWholeBatchCache?: boolean;
-		},
+		execOptions?: UnaryPreparationOptions & { maxRetries?: number },
 		// biome-ignore lint/suspicious/noExplicitAny: result can be any type
 	): Promise<UnaryResult<any>> => {
 		const promptId = options.promptId;
@@ -1276,14 +1281,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			);
 		}
 		const state =
-			prepared ??
-			(await prepareUnary(
-				ctx,
-				options,
-				text,
-				true,
-				execOptions?.skipWholeBatchCache,
-			));
+			prepared ?? (await prepareUnary(ctx, options, text, execOptions));
 		if (state.skip) {
 			return {
 				value: skippedUnaryResponse(state.payload, promptId),
@@ -1532,22 +1530,16 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		payload: TranslatePayload,
 		signal?: AbortSignal,
 		prepared?: PreparedUnary,
-		runOptions?: {
-			hasFallback?: boolean;
-			skipWholeBatchCache?: boolean;
-		},
+		{
+			hasFallback = false,
+			...preparation
+		}: UnaryPreparationOptions & { hasFallback?: boolean } = {},
 	): Promise<TranslationResponse<unknown>> => {
 		const resolvedPrepared =
 			prepared ??
 			(options.cleanCache
 				? undefined
-				: await prepareUnary(
-						ctx,
-						options,
-						payload,
-						true,
-						runOptions?.skipWholeBatchCache,
-					));
+				: await prepareUnary(ctx, options, payload, preparation));
 		if (resolvedPrepared) {
 			if (resolvedPrepared.skip) {
 				return skippedUnaryResponse(resolvedPrepared.payload, options.promptId);
@@ -1580,12 +1572,11 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		);
 		trackModelConnection(options.modelId);
 		const queue = queueHub.queue(options.modelId);
-		const hasFallback = Boolean(runOptions?.hasFallback);
 		return queue.enqueueUnary(
 			() =>
 				executeUnary(ctx, options, payload, signal, resolvedPrepared, {
+					...preparation,
 					maxRetries: hasFallback ? 0 : undefined,
-					skipWholeBatchCache: runOptions?.skipWholeBatchCache,
 				}),
 			estimated,
 			signal,
@@ -1689,7 +1680,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			tryResolveTarget(primaryOptions.modelId, primaryOptions.thinkingBudget)
 		) {
 			try {
-				await prepareUnary(ctx, primaryOptions, payload, false);
+				await prepareUnary(ctx, primaryOptions, payload, { recordHits: false });
 			} catch {
 				// Best effort only; do not block fallback execution.
 			}
@@ -1755,6 +1746,9 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			fallbackTarget.kind === "llm" && resolvedBatchSrcLang
 				? { ...fallbackOptions, srcLang: resolvedBatchSrcLang }
 				: fallbackOptions;
+		// Traditional providers still receive "auto", but local skip decisions
+		// for the original payload also apply to its fallback sub-batches.
+		const preparation = { skipSourceLanguageDetection: true };
 
 		const wrapResult = (
 			fallbackResp: TranslationResponse<unknown>,
@@ -1781,6 +1775,8 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				effectiveFallbackOptions,
 				targetPayload,
 				signal,
+				undefined,
+				preparation,
 			);
 			return wrapResult(fallbackResp);
 		}
@@ -1790,6 +1786,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			ctx,
 			effectiveFallbackOptions,
 			targetTexts,
+			preparation,
 		);
 		if (fallbackPrepared.skip) {
 			return wrapResult(
@@ -1846,7 +1843,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					subTexts,
 					signal,
 					undefined,
-					{ skipWholeBatchCache: !useThinCache },
+					{ ...preparation, skipWholeBatchCache: !useThinCache },
 				);
 				return { group, resp };
 			}),
@@ -2125,7 +2122,9 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			) {
 				return null;
 			}
-			const prepared = await prepareUnary(ctx, options, text, false);
+			const prepared = await prepareUnary(ctx, options, text, {
+				recordHits: false,
+			});
 			if (prepared.skip) {
 				return skippedUnaryResponse(prepared.payload, options.promptId);
 			}

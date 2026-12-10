@@ -88,7 +88,11 @@ type StreamHandle = {
 export type UnaryRunner<T> = () => Promise<UnaryResult<T>>;
 export type StreamRunner = () => Promise<StreamHandle>;
 
-type PendingTask = { stopWaiting?: () => void; hasFallback?: boolean } & (
+type PendingTask = {
+	stopWaiting?: () => void;
+	hasFallback?: boolean;
+	signal?: AbortSignal;
+} & (
 	| {
 			kind: "unary";
 			estimatedTokens: number;
@@ -308,11 +312,12 @@ export const createModelQueue = (
 			const fail = (error: unknown) => {
 				// A failure from before the reset still belongs to its caller.
 				// Only the current connection can put the queue in cooldown.
-				if (resetVersion === cooldownResetVersion) {
+				const { signal } = task;
+				if (!signal?.aborted && resetVersion === cooldownResetVersion) {
 					if (isRateLimitError(error)) coolDown();
 					if (isChannelFailureError(error)) enterFallbackCooldown(fbPeriod);
 				}
-				task.reject(error);
+				task.reject(signal?.aborted ? signal.reason : error);
 				finishTask(0);
 			};
 			// A runner can throw before returning its promise.
@@ -382,6 +387,7 @@ export const createModelQueue = (
 			task.reject(new QueueFallbackBypassError());
 			return;
 		}
+		task.signal = signal;
 		const cancel = () => {
 			const index = pending.indexOf(task);
 			if (index < 0) return;
