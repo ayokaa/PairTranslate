@@ -29,7 +29,7 @@ import {
 } from "~/utils/markdown";
 import { getPageContext } from "~/utils/page-context";
 import type { DOMSection } from "~/utils/parser/types";
-import { resolveQueueSettings } from "~/utils/settings/services";
+import { resolveSelectionQueuePlan } from "~/utils/settings/services";
 import { estimateTokens } from "~/utils/token-estimate";
 import InTextTooltip from "../components/InTextTooltip";
 import type { FullPageBatch, SectionTextPair } from "../full-page-batches";
@@ -97,11 +97,11 @@ export const BatchInTextTranslation = (props: BatchProps) => {
 					const model =
 						websiteRule.inTextTranslateModel ??
 						settings.translate.inTextTranslateModel;
-					const queueSettings = resolveQueueSettings(
+					const queueSettings = resolveSelectionQueuePlan(
 						settings.services,
 						settings.queue,
-						model?.modelId,
-					);
+						model,
+					).initialLimits;
 					const maxBatchSize = queueSettings.maxBatchSize;
 
 					setRenderList((prev) => {

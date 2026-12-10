@@ -9,7 +9,8 @@ import { nextTask } from "~/utils/next-task";
 import { getPageContext } from "~/utils/page-context";
 import { isDisplayOnlySection } from "~/utils/parser/math-section";
 import type { DOMSection } from "~/utils/parser/types";
-import { resolveQueueSettings } from "~/utils/settings/services";
+import { snapshotModelSelection } from "~/utils/settings/model-selection";
+import { resolveSelectionQueuePlan } from "~/utils/settings/services";
 import {
 	createFullPageBatches,
 	type FullPageBatch,
@@ -37,26 +38,26 @@ export default () => {
 		const selection =
 			websiteRule.inTextTranslateModel ??
 			settings.translate.inTextTranslateModel;
-		const modelId = selection?.modelId;
-		const thinkingBudget = selection?.thinkingBudget;
-		const limits = resolveQueueSettings(
+		const modelRequest = selection
+			? snapshotModelSelection(selection)
+			: undefined;
+		const plan = resolveSelectionQueuePlan(
 			settings.services,
 			settings.queue,
-			modelId,
+			selection,
 		);
 		const srcLang =
 			websiteRule.sourceLang || settings.translate.sourceLang || "auto";
 		const dstLang = websiteRule.targetLang || settings.translate.targetLang;
 		const probe =
-			modelId &&
+			modelRequest &&
 			!settings.debug?.disableCache &&
 			(srcLang === "auto" || !areLanguagesSame(srcLang, dstLang))
 				? (texts: string[], signal: AbortSignal) =>
 						window.rpc.cachedUnary(
 							{ page: getPageContext() },
 							{
-								modelId,
-								thinkingBudget,
+								...modelRequest,
 								srcLang,
 								dstLang,
 								promptId: PROMPT_ID.batchTranslate,
@@ -66,12 +67,13 @@ export default () => {
 							signal,
 						)
 				: undefined;
-		return createFullPageBatches(
-			limits,
+		const queue = createFullPageBatches(
+			plan.initialLimits,
 			(batch) => setBatches((prev) => [...prev, batch]),
 			(batch) => setBatches((prev) => prev.filter((item) => item !== batch)),
 			probe,
 		);
+		return { queue, plan };
 	}
 
 	createEffect(() => {
@@ -84,7 +86,8 @@ export default () => {
 		const hostname = window.location.hostname;
 		const adaptationRules = trackDeep(settings.webAdaptation.rules);
 
-		const queue = fullPage ? fullPageQueue() : undefined;
+		const fullPageState = fullPage ? fullPageQueue() : undefined;
+		const queue = fullPageState?.queue;
 
 		const buffer = {
 			add: new Set<DOMSection>(),
@@ -127,6 +130,39 @@ export default () => {
 		};
 
 		const controller = new AbortController();
+		if (
+			fullPageState?.plan.hasPrimary &&
+			fullPageState.plan.primaryModelId &&
+			fullPageState.plan.fallbackLimits &&
+			typeof window.rpc?.queueStatus === "function"
+		) {
+			const { primaryModelId, primaryLimits, fallbackLimits } =
+				fullPageState.plan;
+			const targetQueue = fullPageState.queue;
+			void (async () => {
+				const subscription = window.rpc.queueStatus(
+					primaryModelId,
+					controller.signal,
+				);
+				let usingFallback = false;
+				try {
+					for await (const status of subscription) {
+						if (controller.signal.aborted) break;
+						const nextUsingFallback = Boolean(status.fallbackDegraded);
+						if (nextUsingFallback !== usingFallback) {
+							usingFallback = nextUsingFallback;
+							targetQueue.updateLimits(
+								usingFallback ? fallbackLimits : primaryLimits,
+							);
+						}
+					}
+				} catch {
+					// Subscription cancelled or transport closed; keep current limits.
+				} finally {
+					void subscription.return?.();
+				}
+			})();
+		}
 		(async () => {
 			const listener = await getDomListener(
 				hostname,

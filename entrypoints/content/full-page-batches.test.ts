@@ -154,3 +154,59 @@ test("batches advance without timers, which a hidden page delays", async () => {
 		stop?.();
 	}
 });
+
+test("updateLimits raises concurrency and changes batch size in place without discarding active batches", async () => {
+	const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+	const published: FullPageBatch[] = [];
+	const discarded: FullPageBatch[] = [];
+	let queue!: ReturnType<typeof createFullPageBatches>;
+	const stop = createRoot((dispose) => {
+		queue = createFullPageBatches(
+			{
+				requestConcurrency: 1,
+				tokensPerMinute: 1000,
+				maxBatchSize: 2,
+				maxTokensPerBatch: 100,
+			},
+			(batch) => published.push(batch),
+			(batch) => discarded.push(batch),
+		);
+		for (const label of ["s1", "s2", "s3", "s4", "s5"]) {
+			queue.add(section(label));
+		}
+		return dispose;
+	});
+
+	try {
+		await flush();
+		// Concurrency 1 publishes a single 2-item batch first.
+		expect(published).toHaveLength(1);
+		expect(published[0].sections().map(([, text]) => text)).toEqual([
+			"s1",
+			"s2",
+		]);
+		expect(queue.scanWindow).toBe(2);
+
+		// Hot-switch to fallback limits: higher concurrency (3) and smaller maxBatchSize (1).
+		queue.updateLimits({
+			requestConcurrency: 3,
+			tokensPerMinute: 10000,
+			maxBatchSize: 1,
+			maxTokensPerBatch: 100,
+		});
+		await flush();
+		await flush();
+
+		expect(discarded).toHaveLength(0);
+		expect(published).toHaveLength(3);
+		expect(published[0].sections().map(([, text]) => text)).toEqual([
+			"s1",
+			"s2",
+		]);
+		expect(published[1].sections().map(([, text]) => text)).toEqual(["s3"]);
+		expect(published[2].sections().map(([, text]) => text)).toEqual(["s4"]);
+		expect(queue.scanWindow).toBe(3);
+	} finally {
+		stop();
+	}
+});

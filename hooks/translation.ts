@@ -303,7 +303,10 @@ export function createBatchTranslation(
 						return;
 					}
 				}
-				endTracking = progressCtx?.beginRequest(selection_.modelId);
+				endTracking = progressCtx?.beginRequest(
+					modelRequest.modelId,
+					modelRequest.fallback?.modelId,
+				);
 				await options.beforeTranslate?.();
 				if (abortController.signal.aborted) return;
 				const resp = await window.rpc.unary(
@@ -354,7 +357,10 @@ export function createBatchTranslation(
 					setSkipped(index, true);
 					return;
 				}
-				endTracking = progressCtx?.beginRequest(modelRequest.modelId);
+				endTracking = progressCtx?.beginRequest(
+					modelRequest.modelId,
+					modelRequest.fallback?.modelId,
+				);
 				await options.beforeTranslate?.();
 				if (abortController.signal.aborted) return;
 				const resp = await window.rpc.unary(
@@ -595,7 +601,10 @@ export function createTranslation<T>(
 			return;
 		}
 
-		const endTracking = progressCtx?.beginRequest(modelRequest.modelId);
+		const endTracking = progressCtx?.beginRequest(
+			modelRequest.modelId,
+			modelRequest.fallback?.modelId,
+		);
 		setLoading();
 
 		const abortController = new AbortController();
@@ -667,7 +676,10 @@ export function createTranslation<T>(
 			return;
 		}
 
-		const endTracking = progressCtx?.beginRequest(modelRequest.modelId);
+		const endTracking = progressCtx?.beginRequest(
+			modelRequest.modelId,
+			modelRequest.fallback?.modelId,
+		);
 		setLoading();
 
 		const abortController = new AbortController();

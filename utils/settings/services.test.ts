@@ -4,6 +4,7 @@ import {
 	findServiceForModelRef,
 	resolveLLMModel,
 	resolveQueueSettings,
+	resolveSelectionQueuePlan,
 	resolveThinkingBudget,
 	selectFallbackModelSelection,
 	selectFallbackModelThinkingBudget,
@@ -201,6 +202,38 @@ describe("resolveQueueSettings", () => {
 			maxBatchSize: 16,
 			maxTokensPerBatch: 2000,
 		});
+	});
+
+	test("resolveSelectionQueuePlan separates primary/fallback limits and falls back when primary is deleted", () => {
+		const plan = resolveSelectionQueuePlan(queueServices, defaults, {
+			modelId: "33333333-3333-4333-8333-333333333333",
+			fallback: { modelId: "44444444-4444-4444-8444-444444444444" },
+		});
+		expect(plan.hasPrimary).toBe(true);
+		expect(plan.hasFallback).toBe(true);
+		expect(plan.initialLimits).toEqual(plan.primaryLimits);
+		expect(plan.primaryLimits.requestConcurrency).toBe(1);
+		expect(plan.fallbackLimits?.requestConcurrency).toBe(4);
+
+		const deletedPrimary = resolveSelectionQueuePlan(queueServices, defaults, {
+			modelId: "99999999-9999-4999-8999-999999999999",
+			fallback: { modelId: "44444444-4444-4444-8444-444444444444" },
+		});
+		expect(deletedPrimary.hasPrimary).toBe(false);
+		expect(deletedPrimary.hasFallback).toBe(true);
+		expect(deletedPrimary.fallbackLimits).toBeDefined();
+		if (deletedPrimary.fallbackLimits) {
+			expect(deletedPrimary.initialLimits).toEqual(
+				deletedPrimary.fallbackLimits,
+			);
+		}
+
+		const deletedFallback = resolveSelectionQueuePlan(queueServices, defaults, {
+			modelId: "33333333-3333-4333-8333-333333333333",
+			fallback: { modelId: "99999999-9999-4999-8999-999999999999" },
+		});
+		expect(deletedFallback.hasFallback).toBe(false);
+		expect(deletedFallback.fallbackLimits).toBeUndefined();
 	});
 });
 
