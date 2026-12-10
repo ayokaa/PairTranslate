@@ -1,7 +1,13 @@
 import { expect, jest, test } from "bun:test";
 import { TranslateErrorType } from "~/utils/errors";
+import type { TranslateQueueStatus } from "~/utils/types";
 import type { UnaryResult } from "./model-queue";
-import { createModelQueue, RATE_LIMIT_COOLDOWN_MS } from "./model-queue";
+import {
+	createModelQueue,
+	FALLBACK_BACKOFF_MAX_MS,
+	isQueueFallbackBypassError,
+	RATE_LIMIT_COOLDOWN_MS,
+} from "./model-queue";
 
 const createLimits = () => ({
 	requestConcurrency: 1,
@@ -313,4 +319,221 @@ test("other failures do not hold the queue", async () => {
 	const next = queue.enqueueUnary(async () => unaryResult("next"), 1);
 	await expect(failed).rejects.toMatchObject({ message: "bad request" });
 	expect(await next).toBe("next");
+});
+
+test("channel failure ejects queued fallback tasks in FIFO order while keeping non-fallback tasks", async () => {
+	jest.useFakeTimers();
+	try {
+		const updates: TranslateQueueStatus[] = [];
+		const queue = createModelQueue(
+			"model",
+			{ requestConcurrency: 1, tokensPerMinute: 1000 },
+			(status) => updates.push(status),
+		);
+		const firstGate = Promise.withResolvers<UnaryResult<string>>();
+		const first = queue.enqueueUnary(() => firstGate.promise, 10, undefined, {
+			hasFallback: true,
+		});
+		const order: string[] = [];
+		const fb1 = queue
+			.enqueueUnary(async () => unaryResult("fb1"), 10, undefined, {
+				hasFallback: true,
+			})
+			.catch((error) => {
+				order.push("fb1");
+				return error;
+			});
+		let plainStarted = false;
+		const plain = queue.enqueueUnary(async () => {
+			plainStarted = true;
+			return unaryResult("plain");
+		}, 10);
+		const fb2 = queue
+			.enqueueUnary(async () => unaryResult("fb2"), 10, undefined, {
+				hasFallback: true,
+			})
+			.catch((error) => {
+				order.push("fb2");
+				return error;
+			});
+
+		firstGate.reject(rateLimited());
+		await flush();
+
+		await expect(first).rejects.toMatchObject({ message: "rate limited" });
+		expect(isQueueFallbackBypassError(await fb1)).toBe(true);
+		expect(isQueueFallbackBypassError(await fb2)).toBe(true);
+		expect(order).toEqual(["fb1", "fb2"]);
+		expect(plainStarted).toBe(false);
+		expect(queue.status()).toMatchObject({
+			queued: 1,
+			running: 0,
+			fallbackDegraded: true,
+		});
+		expect(updates.some((s) => s.fallbackDegraded === true)).toBe(true);
+
+		// Incoming fallback-capable request during cooldown bypasses immediately.
+		const bypassed = await queue
+			.enqueueUnary(async () => unaryResult("never"), 10, undefined, {
+				hasFallback: true,
+			})
+			.catch((error) => error);
+		expect(isQueueFallbackBypassError(bypassed)).toBe(true);
+
+		// After cooldown, the queued non-fallback task runs and clears degradation on success.
+		jest.advanceTimersByTime(RATE_LIMIT_COOLDOWN_MS);
+		await flush();
+		expect(await plain).toBe("plain");
+		expect(queue.status().fallbackDegraded).toBeUndefined();
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
+test("exponential backoff caps at 30s (2s -> 4s -> 8s -> 16s -> 30s) and resets on probe success", async () => {
+	jest.useFakeTimers();
+	try {
+		const queue = createModelQueue(
+			"model",
+			{ requestConcurrency: 2, tokensPerMinute: 1000 },
+			() => {},
+		);
+
+		// Two concurrent in-flight failures from the same period only count as one step (2s).
+		const g1 = Promise.withResolvers<UnaryResult<string>>();
+		const g2 = Promise.withResolvers<UnaryResult<string>>();
+		const r1 = queue.enqueueUnary(() => g1.promise, 1, undefined, {
+			hasFallback: true,
+		});
+		const r2 = queue.enqueueUnary(() => g2.promise, 1, undefined, {
+			hasFallback: true,
+		});
+		g1.reject(rateLimited());
+		g2.reject(rateLimited());
+		await flush();
+		await expect(r1).rejects.toMatchObject({ message: "rate limited" });
+		await expect(r2).rejects.toMatchObject({ message: "rate limited" });
+
+		const expectedDelays = [2000, 4000, 8000, 16000, FALLBACK_BACKOFF_MAX_MS];
+		for (const delay of expectedDelays) {
+			jest.advanceTimersByTime(delay - 1);
+			await flush();
+			const stillBypassed = await queue
+				.enqueueUnary(async () => unaryResult("nope"), 1, undefined, {
+					hasFallback: true,
+				})
+				.catch((error) => error);
+			expect(isQueueFallbackBypassError(stillBypassed)).toBe(true);
+
+			jest.advanceTimersByTime(1);
+			await flush();
+			const probeGate = Promise.withResolvers<UnaryResult<string>>();
+			let probeRan = false;
+			const probe = queue.enqueueUnary(
+				() => {
+					probeRan = true;
+					return probeGate.promise;
+				},
+				1,
+				undefined,
+				{ hasFallback: true },
+			);
+			expect(probeRan).toBe(true);
+
+			// Concurrent fallback request while probe is in flight bypasses immediately.
+			const concurrent = await queue
+				.enqueueUnary(async () => unaryResult("nope"), 1, undefined, {
+					hasFallback: true,
+				})
+				.catch((error) => error);
+			expect(isQueueFallbackBypassError(concurrent)).toBe(true);
+
+			probeGate.reject(rateLimited());
+			await flush();
+			await expect(probe).rejects.toMatchObject({ message: "rate limited" });
+		}
+
+		// After capping at 30s, a successful probe clears degradation and resets backoff.
+		jest.advanceTimersByTime(FALLBACK_BACKOFF_MAX_MS);
+		await flush();
+		const recovered = await queue.enqueueUnary(
+			async () => unaryResult("ok"),
+			1,
+			undefined,
+			{ hasFallback: true },
+		);
+		expect(recovered).toBe("ok");
+		expect(queue.status().fallbackDegraded).toBeUndefined();
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
+test("localized validation errors do not degrade the primary queue or eject queued fallback tasks", async () => {
+	const queue = createModelQueue(
+		"model",
+		{ requestConcurrency: 1, tokensPerMinute: 1000 },
+		() => {},
+	);
+	const firstGate = Promise.withResolvers<UnaryResult<string>>();
+	const first = queue.enqueueUnary(() => firstGate.promise, 10, undefined, {
+		hasFallback: true,
+	});
+	const second = queue.enqueueUnary(
+		async () => unaryResult("second-ok"),
+		10,
+		undefined,
+		{ hasFallback: true },
+	);
+
+	firstGate.reject({
+		type: TranslateErrorType.VALIDATION_ERROR,
+		message: "segment count mismatch",
+	});
+	await expect(first).rejects.toMatchObject({
+		type: TranslateErrorType.VALIDATION_ERROR,
+	});
+	expect(await second).toBe("second-ok");
+	expect(queue.status().fallbackDegraded).toBeUndefined();
+});
+
+test("lowering tokensPerMinute re-clamps queued head so smaller tasks are not starved", async () => {
+	const queue = createModelQueue(
+		"model",
+		{ requestConcurrency: 1, tokensPerMinute: 1000 },
+		() => {},
+	);
+	const runningGate = Promise.withResolvers<UnaryResult<string>>();
+	const running = queue.enqueueUnary(() => runningGate.promise, 100);
+	const bigQueued = queue.enqueueUnary(async () => unaryResult("big"), 800);
+	const smallQueued = queue.enqueueUnary(async () => unaryResult("small"), 10);
+
+	queue.updateLimits({ requestConcurrency: 1, tokensPerMinute: 500 });
+	runningGate.resolve(unaryResult("first"));
+	await running;
+
+	expect(await bigQueued).toBe("big");
+	expect(await smallQueued).toBe("small");
+});
+
+test("late stream completion rejection after consumer return does not trigger cooldown", async () => {
+	const queue = createModelQueue("model", createLimits(), () => {});
+	const completion = Promise.withResolvers<number>();
+	const iterator = await queue.enqueueStream(
+		async () => ({
+			iterator: (async function* () {
+				yield { content: "chunk" };
+			})(),
+			completion: completion.promise,
+		}),
+		10,
+	);
+	await iterator.return(undefined);
+	completion.reject(rateLimited());
+	await flush();
+
+	expect(queue.status().fallbackDegraded).toBeUndefined();
+	expect(
+		await queue.enqueueUnary(async () => unaryResult("immediate"), 10),
+	).toBe("immediate");
 });

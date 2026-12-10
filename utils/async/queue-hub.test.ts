@@ -84,3 +84,26 @@ test("independent callers share a model queue, while distinct model ids are isol
 	expect(await Promise.all([a, b])).toEqual(["a", "b"]);
 	expect(callerA.status()).toMatchObject({ running: 0, queued: 0 });
 });
+
+test("idle subscribe exits immediately on return() or AbortSignal without waiting for updates", async () => {
+	const hub = createQueueHub(() => ({
+		requestConcurrency: 1,
+		tokensPerMinute: 1000,
+	}));
+
+	const sub1 = hub.subscribe("model-a");
+	const initial1 = await sub1.next();
+	expect(initial1.done).toBe(false);
+	const pendingNext1 = sub1.next();
+	const returned1 = await sub1.return(undefined);
+	expect(returned1.done).toBe(true);
+	expect((await pendingNext1).done).toBe(true);
+
+	const controller = new AbortController();
+	const sub2 = hub.subscribe("model-a", controller.signal);
+	const initial2 = await sub2.next();
+	expect(initial2.done).toBe(false);
+	const pendingNext2 = sub2.next();
+	controller.abort();
+	expect((await pendingNext2).done).toBe(true);
+});

@@ -27,4 +27,6 @@ export interface TranslateQueueStatus {
 	tokensAvailable: number;
 	tokensPerMinute: number;
 	requestConcurrency: number;
+	/** True while this model is in fallback cooldown/recovery after a channel failure. */
+	fallbackDegraded?: boolean;
 }

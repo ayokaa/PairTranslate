@@ -6,9 +6,10 @@ import {
 	createTranslateError,
 	TranslateErrorType,
 } from "~/utils/errors";
-import type {
-	StreamRunner,
-	UnaryResult,
+import {
+	isQueueFallbackBypassError,
+	type StreamRunner,
+	type UnaryResult,
 } from "~/utils/flow-control/model-queue";
 import { computeCacheKey } from "~/utils/hasher";
 import { areLanguagesSame } from "~/utils/language";
@@ -191,7 +192,7 @@ const createChatRequest = (
 	model: LLMModelSettings,
 	messages: ChatRequest["messages"],
 	thinkingBudget: ThinkingBudget | undefined,
-	overrides?: Partial<Pick<ChatRequest, "stream">>,
+	overrides?: Partial<Pick<ChatRequest, "stream" | "maxRetries">>,
 ): ChatRequest => ({
 	model: model.name,
 	messages,
@@ -202,6 +203,35 @@ const createChatRequest = (
 	...overrides,
 });
 
+const splitIndicesByQueueLimits = (
+	texts: string[],
+	indices: number[],
+	limits: { maxBatchSize: number; maxTokensPerBatch: number },
+): number[][] => {
+	const groups: number[][] = [];
+	let current: number[] = [];
+	let currentTokens = 0;
+	for (const index of indices) {
+		const cost = estimateTokens(texts[index] ?? "");
+		if (
+			current.length > 0 &&
+			(current.length >= limits.maxBatchSize ||
+				currentTokens + cost > limits.maxTokensPerBatch)
+		) {
+			groups.push(current);
+			current = [index];
+			currentTokens = cost;
+		} else {
+			current.push(index);
+			currentTokens += cost;
+		}
+	}
+	if (current.length > 0) {
+		groups.push(current);
+	}
+	return groups;
+};
+
 export const createTranslateService = async (): Promise<TranslateService> => {
 	let settings = await getSettings();
 	if (!settings) {
@@ -210,6 +240,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 
 	const promptCache = new Map<string, CompiledPrompt>();
 	const clientCache = new Map<string, LLMClient>();
+	const connectionFingerprints = new Map<string, string>();
 	const resultCache = createLRUStorage<CachedValue>(
 		"translate-cache",
 		STORAGE_KEYS.cache,
@@ -418,18 +449,59 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 	const getQueueConfig = (modelId: string) =>
 		resolveQueueSettings(settings.services, settings.queue, modelId);
 
+	const getModelConnectionFingerprint = (modelId: string): string => {
+		const direct = settings.services[modelId];
+		if (direct?.type === "traditional") {
+			return JSON.stringify([
+				"traditional",
+				direct.apiSpec,
+				direct.baseUrl ?? "",
+				direct.apiKey ?? "",
+				direct.region ?? "",
+				getQueueConfig(modelId),
+			]);
+		}
+		const resolved = resolveLLMModel(settings.services, modelId);
+		if (resolved) {
+			return JSON.stringify([
+				"llm",
+				resolved.serviceId,
+				resolved.service.apiSpec,
+				resolved.service.baseUrl ?? "",
+				resolved.service.apiKey ?? "",
+				resolved.model.name,
+				getQueueConfig(modelId),
+			]);
+		}
+		return "missing";
+	};
+
+	const trackModelConnection = (modelId: string) => {
+		if (!connectionFingerprints.has(modelId)) {
+			connectionFingerprints.set(
+				modelId,
+				getModelConnectionFingerprint(modelId),
+			);
+		}
+	};
+
 	const ensureLLMClient = (
 		serviceId: string,
 		service: Extract<ServiceSettings, { type: "llm" }>,
 	): LLMClient => {
-		const cached = clientCache.get(serviceId);
-		if (cached) return cached;
+		const isCurrent = settings.services[serviceId] === service;
+		if (isCurrent) {
+			const cached = clientCache.get(serviceId);
+			if (cached) return cached;
+		}
 		const baseUrl = service.baseUrl;
 		const client = buildLLMClient(service.apiSpec, {
 			apiKey: service.apiKey,
 			baseUrl,
 		});
-		clientCache.set(serviceId, client);
+		if (isCurrent) {
+			clientCache.set(serviceId, client);
+		}
 		return client;
 	};
 
@@ -446,6 +518,13 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		promptCache.clear();
 		clientCache.clear();
 		queueHub.refresh();
+		for (const [modelId, previous] of connectionFingerprints.entries()) {
+			const current = getModelConnectionFingerprint(modelId);
+			if (current !== previous) {
+				connectionFingerprints.set(modelId, current);
+				queueHub.resetFallbackCooldown(modelId);
+			}
+		}
 		resultCache.resize(next.queue.cacheSize);
 	});
 
@@ -561,6 +640,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		dstLang: string,
 		promptId: string,
 		signal?: AbortSignal,
+		maxRetries?: number,
 	): Promise<{
 		result: unknown;
 		tokens: number;
@@ -599,6 +679,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				model,
 				snapshotConversation(conversation),
 				target.thinkingBudget,
+				maxRetries !== undefined ? { maxRetries } : undefined,
 			);
 			const latestMessage = conversation.at(-1);
 			traceLlms("request", {
@@ -694,6 +775,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		srcLang: string,
 		dstLang: string,
 		signal?: AbortSignal,
+		maxRetries?: number,
 	): StreamRunner => {
 		return async () => {
 			await applyDebugLatency();
@@ -729,6 +811,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					model,
 					snapshotConversation(conversation),
 					target.thinkingBudget,
+					maxRetries !== undefined ? { maxRetries } : undefined,
 				);
 				const latestMessage = conversation.at(-1);
 				traceLlms("request", {
@@ -796,7 +879,10 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				model,
 				snapshotConversation(conversation),
 				target.thinkingBudget,
-				{ stream: true },
+				{
+					stream: true,
+					...(maxRetries !== undefined ? { maxRetries } : {}),
+				},
 			);
 			const latestPrompt = conversation.at(-1);
 			traceLlms("request", {
@@ -893,7 +979,9 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 							}
 						}
 					} catch (error) {
-						rejectCompletion(convertFromLLMError(error));
+						rejectCompletion(
+							isAbortError(error, signal) ? error : convertFromLLMError(error),
+						);
 						throw error;
 					} finally {
 						// On early return, the queue releases the slot without
@@ -971,6 +1059,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		options: TranslateOptions,
 		text: string | string[] | undefined,
 		recordHits = true,
+		skipWholeBatchCache = false,
 	): Promise<PreparedUnary> => {
 		const modelId = options.modelId;
 		const promptId = options.promptId;
@@ -1088,7 +1177,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					recordTranslationStats({ cacheHits: hitEntries, chars: hitChars });
 				}
 			}
-		} else if (!isCacheDisabledForPrompt(promptId)) {
+		} else if (!skipWholeBatchCache && !isCacheDisabledForPrompt(promptId)) {
 			cacheKey = await computeCacheKey(
 				promptId,
 				modelId,
@@ -1173,6 +1262,10 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		signal?: AbortSignal,
 		/** Reuse a cache state the caller already read, instead of reading it again. */
 		prepared?: PreparedUnary,
+		execOptions?: {
+			maxRetries?: number;
+			skipWholeBatchCache?: boolean;
+		},
 		// biome-ignore lint/suspicious/noExplicitAny: result can be any type
 	): Promise<UnaryResult<any>> => {
 		const promptId = options.promptId;
@@ -1182,7 +1275,15 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				"Prompt ID is required",
 			);
 		}
-		const state = prepared ?? (await prepareUnary(ctx, options, text));
+		const state =
+			prepared ??
+			(await prepareUnary(
+				ctx,
+				options,
+				text,
+				true,
+				execOptions?.skipWholeBatchCache,
+			));
 		if (state.skip) {
 			return {
 				value: skippedUnaryResponse(state.payload, promptId),
@@ -1260,6 +1361,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				options.dstLang,
 				promptId,
 				signal,
+				execOptions?.maxRetries,
 			);
 			translationResult = llmResult.result;
 			completionTokens = llmResult.tokens;
@@ -1328,6 +1430,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						options.dstLang,
 						promptId,
 						signal,
+						execOptions?.maxRetries,
 					);
 					retryResult = retried.result;
 					retryIndices = retried.outputIndices;
@@ -1429,12 +1532,22 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		payload: TranslatePayload,
 		signal?: AbortSignal,
 		prepared?: PreparedUnary,
+		runOptions?: {
+			hasFallback?: boolean;
+			skipWholeBatchCache?: boolean;
+		},
 	): Promise<TranslationResponse<unknown>> => {
 		const resolvedPrepared =
 			prepared ??
 			(options.cleanCache
 				? undefined
-				: await prepareUnary(ctx, options, payload));
+				: await prepareUnary(
+						ctx,
+						options,
+						payload,
+						true,
+						runOptions?.skipWholeBatchCache,
+					));
 		if (resolvedPrepared) {
 			if (resolvedPrepared.skip) {
 				return skippedUnaryResponse(resolvedPrepared.payload, options.promptId);
@@ -1446,9 +1559,18 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		const target = resolveTarget(options.modelId, options.thinkingBudget);
 		const prompt =
 			target.kind === "llm" ? getPrompt(options.promptId) : undefined;
+		const estimationPayload =
+			resolvedPrepared &&
+			!resolvedPrepared.skip &&
+			resolvedPrepared.thinCacheState &&
+			resolvedPrepared.payloadArray
+				? resolvedPrepared.thinCacheState.missing.map(
+						(index) => resolvedPrepared.payloadArray?.[index] ?? "",
+					)
+				: payload;
 		const normalized = prompt
-			? normalizePromptInput(prompt, payload)
-			: (payload ?? "");
+			? normalizePromptInput(prompt, estimationPayload)
+			: (estimationPayload ?? "");
 		const queueConfig = getQueueConfig(options.modelId);
 		// Clamp estimated tokens to the bucket capacity so an oversized batch
 		// or page snapshot never starves the queue indefinitely.
@@ -1456,11 +1578,18 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			estimateTokens(normalized),
 			queueConfig.tokensPerMinute,
 		);
+		trackModelConnection(options.modelId);
 		const queue = queueHub.queue(options.modelId);
+		const hasFallback = Boolean(runOptions?.hasFallback);
 		return queue.enqueueUnary(
-			() => executeUnary(ctx, options, payload, signal, resolvedPrepared),
+			() =>
+				executeUnary(ctx, options, payload, signal, resolvedPrepared, {
+					maxRetries: hasFallback ? 0 : undefined,
+					skipWholeBatchCache: runOptions?.skipWholeBatchCache,
+				}),
 			estimated,
 			signal,
+			hasFallback ? { hasFallback: true } : undefined,
 		);
 	};
 
@@ -1478,17 +1607,29 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			? fallbackResp.skipped
 			: thinCacheState.missing.map(() => fallbackResp.skipped === true);
 		let mergedErrors: (string | undefined)[] | undefined;
+		const setItemError = (origIndex: number, message: string) => {
+			mergedErrors ??= new Array<string | undefined>(payloadArray.length).fill(
+				undefined,
+			);
+			mergedErrors[origIndex] = message;
+		};
 
 		thinCacheState.missing.forEach((origIndex, pos) => {
-			mergedOutput[origIndex] =
-				fallbackOutputs[pos] !== undefined ? String(fallbackOutputs[pos]) : "";
 			const itemError = fallbackResp.errors?.[pos];
 			if (itemError) {
-				mergedErrors ??= new Array<string | undefined>(
-					payloadArray.length,
-				).fill(undefined);
-				mergedErrors[origIndex] = itemError;
+				mergedOutput[origIndex] = "";
+				setItemError(origIndex, itemError);
+				return;
 			}
+			if (fallbackOutputs[pos] === undefined) {
+				mergedOutput[origIndex] = "";
+				setItemError(
+					origIndex,
+					`Expected ${thinCacheState.missing.length} translations, but got ${fallbackOutputs.length}`,
+				);
+				return;
+			}
+			mergedOutput[origIndex] = String(fallbackOutputs[pos]);
 		});
 
 		const defaultSkipped = getIdenticalTranslationSkipped(
@@ -1501,7 +1642,9 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			? defaultSkipped.slice()
 			: payloadArray.map(() => defaultSkipped === true);
 		thinCacheState.missing.forEach((origIndex, pos) => {
-			if (fallbackSkipped[pos] !== undefined) {
+			if (mergedErrors?.[origIndex]) {
+				mergedSkipped[origIndex] = false;
+			} else if (fallbackSkipped[pos] !== undefined) {
 				mergedSkipped[origIndex] = fallbackSkipped[pos] === true;
 			}
 		});
@@ -1513,6 +1656,314 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		});
 	};
 
+	const errorMessageFromUnknown = (error: unknown): string => {
+		if (
+			typeof error === "object" &&
+			error !== null &&
+			"message" in error &&
+			typeof (error as { message?: unknown }).message === "string" &&
+			(error as { message: string }).message.trim()
+		) {
+			return (error as { message: string }).message;
+		}
+		if (error instanceof Error && error.message) {
+			return error.message;
+		}
+		return "Translation failed";
+	};
+
+	const runFallbackUnary = async (
+		ctx: TranslateContext,
+		primaryOptions: TranslateOptions,
+		fallbackOptions: TranslateOptions,
+		payload: TranslatePayload,
+		prepared: PreparedUnary | undefined,
+		signal?: AbortSignal,
+	): Promise<TranslationResponse<unknown>> => {
+		// Forced re-translations that bypassed the primary queue before running
+		// `executeUnary` still need to invalidate primary's stale cache so a
+		// recovered primary does not later serve pre-retry output.
+		if (
+			primaryOptions.cleanCache &&
+			!prepared &&
+			tryResolveTarget(primaryOptions.modelId, primaryOptions.thinkingBudget)
+		) {
+			try {
+				await prepareUnary(ctx, primaryOptions, payload, false);
+			} catch {
+				// Best effort only; do not block fallback execution.
+			}
+		}
+
+		const partialPrimaryThin =
+			prepared &&
+			!prepared.skip &&
+			prepared.thinCacheState &&
+			prepared.payloadArray &&
+			prepared.thinCacheState.missing.length < prepared.payloadArray.length
+				? {
+						payloadArray: prepared.payloadArray,
+						thinCacheState: prepared.thinCacheState,
+					}
+				: undefined;
+		const targetPayload: TranslatePayload = partialPrimaryThin
+			? partialPrimaryThin.thinCacheState.missing.map(
+					(index) => partialPrimaryThin.payloadArray[index] ?? "",
+				)
+			: payload;
+
+		const fallbackTarget = resolveTarget(
+			fallbackOptions.modelId,
+			fallbackOptions.thinkingBudget,
+		);
+		const fallbackCompiled =
+			fallbackTarget.kind === "llm"
+				? getPrompt(fallbackOptions.promptId)
+				: undefined;
+
+		// Run batch-level source language detection once so sub-batches never
+		// diverge on skip decisions or cache keys.
+		let resolvedBatchSrcLang: string | undefined;
+		if (primaryOptions.srcLang === "auto") {
+			if (prepared && !prepared.skip && prepared.effectiveSrcLang !== "auto") {
+				resolvedBatchSrcLang = prepared.effectiveSrcLang;
+			} else {
+				const sample = Array.isArray(payload)
+					? payload
+							.filter((entry) => entry.length > 0)
+							.join(" ")
+							.slice(0, 512)
+					: payload;
+				if (typeof sample === "string" && sample.length > 0) {
+					const detected = await resolveAutoSrcLang(
+						sample,
+						primaryOptions.srcLang,
+						primaryOptions.dstLang,
+						primaryOptions.promptId,
+					);
+					if (detected.skip) {
+						return skippedUnaryResponse(payload, primaryOptions.promptId);
+					}
+					if (detected.srcLang !== "auto") {
+						resolvedBatchSrcLang = detected.srcLang;
+					}
+				}
+			}
+		}
+
+		const effectiveFallbackOptions: TranslateOptions =
+			fallbackTarget.kind === "llm" && resolvedBatchSrcLang
+				? { ...fallbackOptions, srcLang: resolvedBatchSrcLang }
+				: fallbackOptions;
+
+		const wrapResult = (
+			fallbackResp: TranslationResponse<unknown>,
+		): TranslationResponse<unknown> =>
+			partialPrimaryThin?.payloadArray && partialPrimaryThin.thinCacheState
+				? mergePartialThinCacheFallback(
+						partialPrimaryThin.payloadArray,
+						partialPrimaryThin.thinCacheState,
+						fallbackResp,
+						primaryOptions.promptId,
+					)
+				: fallbackResp;
+
+		const canSubBatch =
+			Array.isArray(targetPayload) &&
+			targetPayload.length > 1 &&
+			(fallbackTarget.kind === "traditional" ||
+				(fallbackTarget.kind === "llm" &&
+					fallbackCompiled?.input === "stringArray"));
+
+		if (!canSubBatch) {
+			const fallbackResp = await runUnaryOnce(
+				ctx,
+				effectiveFallbackOptions,
+				targetPayload,
+				signal,
+			);
+			return wrapResult(fallbackResp);
+		}
+
+		const targetTexts = targetPayload;
+		const fallbackPrepared = await prepareUnary(
+			ctx,
+			effectiveFallbackOptions,
+			targetTexts,
+		);
+		if (fallbackPrepared.skip) {
+			return wrapResult(
+				skippedUnaryResponse(targetTexts, effectiveFallbackOptions.promptId),
+			);
+		}
+		const fallbackCached = await cachedUnaryResponse(
+			effectiveFallbackOptions,
+			fallbackPrepared,
+		);
+		if (fallbackCached) {
+			return wrapResult(fallbackCached);
+		}
+
+		const missingIndices = fallbackPrepared.thinCacheState
+			? fallbackPrepared.thinCacheState.missing
+			: targetTexts.map((_, index) => index);
+		const fallbackLimits = getQueueConfig(effectiveFallbackOptions.modelId);
+		const groups = splitIndicesByQueueLimits(
+			targetTexts,
+			missingIndices,
+			fallbackLimits,
+		);
+
+		if (groups.length <= 1) {
+			const fallbackResp = await runUnaryOnce(
+				ctx,
+				effectiveFallbackOptions,
+				targetTexts,
+				signal,
+				fallbackPrepared,
+			);
+			return wrapResult(fallbackResp);
+		}
+
+		// Clean cache was already applied once by `fallbackPrepared`; sub-batches
+		// skip whole-batch caching when thinCache is off so the outer merged result
+		// owns the original whole-batch cache key.
+		const subOptions: TranslateOptions = {
+			...effectiveFallbackOptions,
+			cleanCache: false,
+		};
+		const useThinCache = Boolean(fallbackPrepared.thinCacheState);
+
+		// Dispatch sub-batches before acquiring any queue slot so concurrency=1
+		// on the fallback queue can never deadlock.
+		const settled = await Promise.allSettled(
+			groups.map(async (group) => {
+				signal?.throwIfAborted();
+				const subTexts = group.map((index) => targetTexts[index] ?? "");
+				const resp = await runUnaryOnce(
+					ctx,
+					subOptions,
+					subTexts,
+					signal,
+					undefined,
+					{ skipWholeBatchCache: !useThinCache },
+				);
+				return { group, resp };
+			}),
+		);
+
+		if (signal?.aborted) {
+			throw signal.reason ?? new DOMException("Aborted", "AbortError");
+		}
+		for (const entry of settled) {
+			if (entry.status === "rejected" && isAbortError(entry.reason, signal)) {
+				throw entry.reason;
+			}
+		}
+
+		const allRejected = settled.every((entry) => entry.status === "rejected");
+		if (allRejected) {
+			const firstFailure = settled.find(
+				(entry): entry is PromiseRejectedResult => entry.status === "rejected",
+			);
+			throw firstFailure?.reason;
+		}
+
+		const mergedOutput: (string | undefined)[] = fallbackPrepared.thinCacheState
+			? fallbackPrepared.thinCacheState.values.slice()
+			: new Array<string | undefined>(targetTexts.length).fill(undefined);
+		const explicitSkipped = new Array<boolean | undefined>(
+			targetTexts.length,
+		).fill(undefined);
+		let mergedErrors: (string | undefined)[] | undefined;
+		const setMergedError = (origIndex: number, message: string) => {
+			mergedErrors ??= new Array<string | undefined>(targetTexts.length).fill(
+				undefined,
+			);
+			mergedErrors[origIndex] = message;
+		};
+		const reasoningParts: string[] = [];
+
+		settled.forEach((entry, groupIdx) => {
+			const group = groups[groupIdx];
+			if (entry.status === "rejected") {
+				const message = errorMessageFromUnknown(entry.reason);
+				for (const origIndex of group) {
+					mergedOutput[origIndex] = "";
+					setMergedError(origIndex, message);
+				}
+				return;
+			}
+			const { resp } = entry.value;
+			const subOutputs = Array.isArray(resp.output)
+				? resp.output
+				: [resp.output];
+			const subSkipped = Array.isArray(resp.skipped)
+				? resp.skipped
+				: group.map(() => resp.skipped === true);
+			group.forEach((origIndex, pos) => {
+				const itemError = resp.errors?.[pos];
+				if (itemError) {
+					mergedOutput[origIndex] = "";
+					setMergedError(origIndex, itemError);
+					return;
+				}
+				if (subOutputs[pos] === undefined) {
+					mergedOutput[origIndex] = "";
+					setMergedError(
+						origIndex,
+						`Expected ${group.length} translations, but got ${subOutputs.length}`,
+					);
+					return;
+				}
+				mergedOutput[origIndex] = String(subOutputs[pos]);
+				explicitSkipped[origIndex] = subSkipped[pos] === true;
+			});
+			if (resp.reasoning) {
+				reasoningParts.push(resp.reasoning);
+			}
+		});
+
+		const finalOutput = mergedOutput.map((value) => value ?? "");
+		const finalReasoning =
+			reasoningParts.length > 0 ? reasoningParts.join("\n\n") : undefined;
+		const defaultSkipped = getIdenticalTranslationSkipped(
+			targetTexts,
+			finalOutput,
+			effectiveFallbackOptions.promptId,
+			mergedErrors,
+		);
+		const finalSkipped = Array.isArray(defaultSkipped)
+			? defaultSkipped.slice()
+			: targetTexts.map(() => defaultSkipped === true);
+		explicitSkipped.forEach((flag, index) => {
+			if (mergedErrors?.[index]) {
+				finalSkipped[index] = false;
+			} else if (flag !== undefined) {
+				finalSkipped[index] = flag;
+			}
+		});
+
+		if (!useThinCache && !mergedErrors && fallbackPrepared.cacheKey) {
+			await setCacheEntry(fallbackPrepared.cacheKey, {
+				output: finalOutput,
+				reasoning: finalReasoning,
+			});
+		}
+
+		const mergedResponse = createTranslationResponse(
+			targetTexts,
+			finalOutput,
+			effectiveFallbackOptions.promptId,
+			{
+				reasoning: finalReasoning,
+				skipped: finalSkipped,
+				errors: mergedErrors,
+			},
+		);
+		return wrapResult(mergedResponse);
+	};
+
 	async function* runStreamOnce(
 		ctx: TranslateContext,
 		options: TranslateOptions,
@@ -1520,6 +1971,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		rawText: string | string[] | undefined,
 		detectedSrcLang: string | undefined,
 		signal?: AbortSignal,
+		hasFallback = false,
 	): AsyncGenerator<TranslationStreamChunk, void, unknown> {
 		const modelId = options.modelId;
 		const promptId = options.promptId;
@@ -1581,6 +2033,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			}
 		}
 		const queueConfig = getQueueConfig(modelId);
+		trackModelConnection(modelId);
 		const queue = queueHub.queue(modelId);
 		const estimated = Math.min(
 			estimateTokens(normalized),
@@ -1598,6 +2051,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						effectiveSrcLang,
 						options.dstLang,
 						signal,
+						hasFallback ? 0 : undefined,
 					)
 				: runTraditionalStream(
 						target.service,
@@ -1609,7 +2063,12 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						},
 						signal,
 					);
-		const iterator = await queue.enqueueStream(streamRunner, estimated, signal);
+		const iterator = await queue.enqueueStream(
+			streamRunner,
+			estimated,
+			signal,
+			hasFallback ? { hasFallback: true } : undefined,
+		);
 		let translationAggregate = "";
 		let reasoningAggregate = "";
 		try {
@@ -1695,14 +2154,24 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			// bucket. `stream()` has always short-circuited here; unary now does the
 			// same. `cleanCache` is a forced re-translation, so it skips the lookup
 			// (and its deletes) entirely and always goes through the queue.
+			const initialHasFallback = Boolean(resolveFallbackOptions(options));
 			let prepared: PreparedUnary | undefined;
 			try {
 				if (!options.cleanCache) {
 					prepared = await prepareUnary(ctx, options, payload);
 				}
-				return await runUnaryOnce(ctx, options, payload, signal, prepared);
+				return await runUnaryOnce(ctx, options, payload, signal, prepared, {
+					hasFallback: initialHasFallback,
+				});
 			} catch (error) {
 				const fallbackOptions = resolveFallbackOptions(options);
+				if (isQueueFallbackBypassError(error) && !fallbackOptions) {
+					// Fallback was removed while queued; fall back to waiting on primary
+					// rather than surfacing the internal bypass signal to callers.
+					return runUnaryOnce(ctx, options, payload, signal, prepared, {
+						hasFallback: false,
+					});
+				}
 				if (!fallbackOptions || !shouldFallbackOnError(error, signal)) {
 					throw error;
 				}
@@ -1710,33 +2179,17 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					from: options.modelId,
 					to: fallbackOptions.modelId,
 					promptId: options.promptId,
+					bypassedPrimaryQueue: isQueueFallbackBypassError(error),
 					error,
 				});
-				if (
-					prepared &&
-					!prepared.skip &&
-					prepared.thinCacheState &&
-					prepared.payloadArray &&
-					prepared.thinCacheState.missing.length < prepared.payloadArray.length
-				) {
-					const payloadArray = prepared.payloadArray;
-					const missingTexts = prepared.thinCacheState.missing.map(
-						(index) => payloadArray[index] ?? "",
-					);
-					const fallbackResp = await runUnaryOnce(
-						ctx,
-						fallbackOptions,
-						missingTexts,
-						signal,
-					);
-					return mergePartialThinCacheFallback(
-						payloadArray,
-						prepared.thinCacheState,
-						fallbackResp,
-						options.promptId,
-					);
-				}
-				return runUnaryOnce(ctx, fallbackOptions, payload, signal);
+				return runFallbackUnary(
+					ctx,
+					options,
+					fallbackOptions,
+					payload,
+					prepared,
+					signal,
+				);
 			}
 		},
 		stream(
@@ -1769,6 +2222,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					}
 				}
 
+				const initialHasFallback = Boolean(resolveFallbackOptions(options));
 				let emitted = false;
 				try {
 					for await (const chunk of runStreamOnce(
@@ -1778,6 +2232,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						text,
 						detectedSrcLang,
 						signal,
+						initialHasFallback,
 					)) {
 						if (chunk.content || chunk.reasoning) {
 							emitted = true;
@@ -1787,6 +2242,18 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					return;
 				} catch (error) {
 					const fallbackOptions = resolveFallbackOptions(options);
+					if (isQueueFallbackBypassError(error) && !fallbackOptions) {
+						yield* runStreamOnce(
+							ctx,
+							options,
+							payload,
+							text,
+							detectedSrcLang,
+							signal,
+							false,
+						);
+						return;
+					}
 					if (!fallbackOptions || !shouldFallbackOnError(error, signal)) {
 						throw error;
 					}
@@ -1795,6 +2262,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						to: fallbackOptions.modelId,
 						promptId,
 						emitted,
+						bypassedPrimaryQueue: isQueueFallbackBypassError(error),
 						error,
 					});
 					if (emitted) {
@@ -1807,6 +2275,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						text,
 						detectedSrcLang,
 						signal,
+						false,
 					);
 				}
 			})();
@@ -1817,9 +2286,10 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		async cacheStats() {
 			return resultCache.stats();
 		},
-		queueStatus(modelId: string) {
+		queueStatus(modelId: string, _meta?: unknown, signal?: AbortSignal) {
 			resolveService(modelId);
-			return queueHub.subscribe(modelId);
+			trackModelConnection(modelId);
+			return queueHub.subscribe(modelId, signal);
 		},
 	};
 };
