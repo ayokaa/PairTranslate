@@ -29,8 +29,10 @@ const [websiteRule, setWebsiteRule] = createStore<{
 	inTextTranslateModel: { modelId: "model-1", thinkingBudget: "high" },
 });
 
-let currentSection: DOMSection;
+let currentSections: DOMSection[] = [];
 let displayed: string[] = [];
+let publishedBatches: Array<Array<[DOMSection, string]>> = [];
+let domListenCount = 0;
 
 mock.module("~/hooks/settings", () => ({
 	useSettings: () => ({ settings }),
@@ -45,18 +47,68 @@ mock.module("~/utils/page-context", () => ({
 	getPageContext: () => ({ url: "https://example.com/article" }),
 }));
 mock.module("~/utils/settings/services", () => ({
-	resolveQueueSettings: () => ({
-		requestConcurrency: 1,
-		tokensPerMinute: 1000,
-		maxBatchSize: 1,
-		maxTokensPerBatch: 1000,
-	}),
+	resolveQueueSettings: (
+		_services: unknown,
+		_defaults: unknown,
+		id?: string,
+	) =>
+		id === "fallback-model"
+			? {
+					requestConcurrency: 3,
+					tokensPerMinute: 10000,
+					maxBatchSize: 1,
+					maxTokensPerBatch: 1000,
+				}
+			: {
+					requestConcurrency: 1,
+					tokensPerMinute: 1000,
+					maxBatchSize: 1,
+					maxTokensPerBatch: 1000,
+				},
+	resolveSelectionQueuePlan: (
+		_services: unknown,
+		_defaults: unknown,
+		selection?: ModelSelectionSettings,
+	) => {
+		const primaryLimits = {
+			requestConcurrency: 1,
+			tokensPerMinute: 1000,
+			maxBatchSize: 1,
+			maxTokensPerBatch: 1000,
+		};
+		const fallbackModelId =
+			selection?.fallback?.modelId &&
+			selection.fallback.modelId !== selection.modelId
+				? selection.fallback.modelId
+				: undefined;
+		const fallbackLimits = fallbackModelId
+			? {
+					requestConcurrency: 3,
+					tokensPerMinute: 10000,
+					maxBatchSize: 1,
+					maxTokensPerBatch: 1000,
+				}
+			: undefined;
+		return {
+			primaryModelId: selection?.modelId,
+			fallbackModelId,
+			hasPrimary: Boolean(selection?.modelId),
+			hasFallback: Boolean(fallbackModelId),
+			primaryLimits,
+			fallbackLimits,
+			initialLimits: primaryLimits,
+		};
+	},
 }));
 mock.module("../parser", () => ({
-	getDomListener: async () =>
-		(async function* () {
-			yield currentSection;
-		})(),
+	getDomListener: async () => {
+		domListenCount += 1;
+		return (async function* () {
+			for (const s of currentSections) {
+				yield s;
+			}
+		})();
+	},
 }));
 mock.module("../web-adaptation/observations", () => ({
 	clearTranslationObservations: () => {},
@@ -64,8 +116,10 @@ mock.module("../web-adaptation/observations", () => ({
 mock.module("../native-components/InTextTranslate", () => ({
 	BatchInTextTranslation: () => null,
 	BatchRender: (props: {
+		sections: Array<[DOMSection, string]>;
 		takeCached?: () => TranslationResponse<string[]> | undefined;
 	}) => {
+		publishedBatches.push(props.sections);
 		const cached = props.takeCached?.();
 		if (cached) displayed.push(...cached.output);
 		return null;
@@ -106,11 +160,18 @@ test("changing in-text effort aborts a pending probe and rebuilds the queue", as
 		},
 	});
 	displayed = [];
+	publishedBatches = [];
+	domListenCount = 0;
+	setWebsiteRule(
+		reconcile({
+			inTextTranslateModel: { modelId: "model-1", thinkingBudget: "high" },
+		}),
+	);
 	const paragraph = document.createElement("p");
 	const source = document.createTextNode("Paragraph");
 	paragraph.append(source);
 	document.body.append(paragraph);
-	currentSection = [source, source];
+	currentSections = [[source, source]];
 	const host = document.createElement("div");
 	document.body.append(host);
 	const dispose = render(() => <InTextTranslator />, host);
@@ -147,6 +208,107 @@ test("changing in-text effort aborts a pending probe and rebuilds the queue", as
 		dispose();
 		host.remove();
 		paragraph.remove();
+		Object.assign(globalThis, { window: originalWindow });
+		await flush();
+	}
+});
+
+test("primary degradation updates full-page concurrency in place without restarting DOM scanning", async () => {
+	const originalWindow = globalThis.window;
+	const statusControl: {
+		push?: (status: { fallbackDegraded?: boolean }) => void;
+	} = {};
+	let queueStatusAborted = false;
+	const queueStatus = mock((_modelId: string, signal?: AbortSignal) => {
+		signal?.addEventListener("abort", () => {
+			queueStatusAborted = true;
+		});
+		return (async function* () {
+			yield {
+				modelId: "model-1",
+				queued: 0,
+				running: 1,
+				tokensAvailable: 1000,
+				tokensPerMinute: 1000,
+				requestConcurrency: 1,
+			};
+			while (!signal?.aborted) {
+				const next = await new Promise<{ fallbackDegraded?: boolean } | null>(
+					(resolve) => {
+						const onAbort = () => resolve(null);
+						signal?.addEventListener("abort", onAbort, { once: true });
+						statusControl.push = (value) => {
+							signal?.removeEventListener("abort", onAbort);
+							resolve(value);
+						};
+					},
+				);
+				if (!next) break;
+				yield {
+					modelId: "model-1",
+					queued: 0,
+					running: 0,
+					tokensAvailable: 1000,
+					tokensPerMinute: 1000,
+					requestConcurrency: 1,
+					...next,
+				};
+			}
+		})();
+	});
+	const cachedUnary = mock(async () => null);
+	Object.assign(globalThis, {
+		window: {
+			document,
+			location: { hostname: "example.com" },
+			rpc: { cachedUnary, queueStatus },
+		},
+	});
+
+	displayed = [];
+	publishedBatches = [];
+	domListenCount = 0;
+	setWebsiteRule(
+		reconcile({
+			inTextTranslateModel: {
+				modelId: "model-1",
+				fallback: { modelId: "fallback-model" },
+			},
+		}),
+	);
+
+	const paragraphs = ["One", "Two", "Three"].map((text) => {
+		const p = document.createElement("p");
+		const node = document.createTextNode(text);
+		p.append(node);
+		document.body.append(p);
+		return { p, section: [node, node] as DOMSection };
+	});
+	currentSections = paragraphs.map((item) => item.section);
+	const host = document.createElement("div");
+	document.body.append(host);
+	const dispose = render(() => <InTextTranslator />, host);
+
+	try {
+		await flush();
+		await flush();
+		// Healthy primary concurrency=1: only 1 batch is mounted.
+		expect(publishedBatches).toHaveLength(1);
+		expect(domListenCount).toBe(1);
+
+		// Primary degrades -> hot-switch to fallback concurrency=3 without rebuilding.
+		statusControl.push?.({ fallbackDegraded: true });
+		await flush();
+		await flush();
+		await flush();
+
+		expect(publishedBatches).toHaveLength(3);
+		expect(domListenCount).toBe(1);
+	} finally {
+		dispose();
+		expect(queueStatusAborted).toBe(true);
+		host.remove();
+		for (const item of paragraphs) item.p.remove();
 		Object.assign(globalThis, { window: originalWindow });
 		await flush();
 	}

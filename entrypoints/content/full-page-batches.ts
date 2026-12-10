@@ -34,6 +34,7 @@ export function createFullPageBatches(
 		signal: AbortSignal,
 	) => Promise<TranslationResponse<string[]> | null>,
 ) {
+	let currentLimits = limits;
 	const pending = new Set<DOMSection>();
 	let cursor = pending.values();
 	const owners = new Map<DOMSection, FullPageBatch>();
@@ -45,7 +46,7 @@ export function createFullPageBatches(
 
 	let cancelStep: (() => void) | undefined;
 
-	const hasRoom = () => running.size < limits.requestConcurrency;
+	const hasRoom = () => running.size < currentLimits.requestConcurrency;
 	// With a lookup available every batch is looked up before it is mounted, so
 	// reading ahead never waits for a model slot. Without one, a batch is read
 	// only when it can be translated straight away.
@@ -90,7 +91,7 @@ export function createFullPageBatches(
 		const members: SectionTextPair[] = [];
 		let tokens = 0;
 		// Stop after one batch of DOM reads even when every section is skipped.
-		for (let i = 0; i < limits.maxBatchSize; i++) {
+		for (let i = 0; i < currentLimits.maxBatchSize; i++) {
 			const section = carry?.[0] ?? cursor.next().value;
 			if (!section) break;
 			pending.delete(section);
@@ -105,7 +106,7 @@ export function createFullPageBatches(
 			const pair: SectionTextPair = previous ?? extractSectionPair(section);
 			if (isDisplayOnlyMarkdown(pair[1])) continue;
 			const cost = estimateTokens(pair[1]);
-			if (members.length && tokens + cost > limits.maxTokensPerBatch) {
+			if (members.length && tokens + cost > currentLimits.maxTokensPerBatch) {
 				carry = pair;
 				break;
 			}
@@ -159,7 +160,7 @@ export function createFullPageBatches(
 		const round: ReturnType<typeof createBatch>[] = [];
 		// A round is as wide as the model's own request concurrency, which also
 		// bounds the DOM reads of one task when sections are being skipped.
-		for (let i = 0; i < limits.requestConcurrency; i++) {
+		for (let i = 0; i < currentLimits.requestConcurrency; i++) {
 			const members = readBatch();
 			if (members.length) round.push(createBatch(members));
 			else if (!pending.size && !carry) break;
@@ -220,7 +221,13 @@ export function createFullPageBatches(
 	});
 
 	return {
-		scanWindow: limits.maxBatchSize * limits.requestConcurrency,
+		get scanWindow() {
+			return currentLimits.maxBatchSize * currentLimits.requestConcurrency;
+		},
+		updateLimits(next: EffectiveQueueSettings) {
+			currentLimits = next;
+			schedule();
+		},
 		add(section: DOMSection) {
 			if (!pending.size) cursor = pending.values();
 			pending.add(section);

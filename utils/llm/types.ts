@@ -27,6 +27,8 @@ export interface ChatRequest extends ChatParams {
 	messages: Message[];
 	schema?: object;
 	stream?: boolean;
+	/** Per-request SDK retry override (e.g. 0 to fail fast into a fallback). */
+	maxRetries?: number;
 }
 
 export interface EndResponse {

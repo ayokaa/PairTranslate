@@ -104,6 +104,15 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 				const messages = request.messages;
 				const reasoningConfig = getReasoningConfig(request.thinkingBudget);
 
+				const requestOptions =
+					signal !== undefined || request.maxRetries !== undefined
+						? {
+								...(signal !== undefined ? { signal } : {}),
+								...(request.maxRetries !== undefined
+									? { maxRetries: request.maxRetries }
+									: {}),
+							}
+						: undefined;
 				const response = await client.chat.completions.create(
 					{
 						model: request.model,
@@ -128,7 +137,7 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 							},
 						}),
 					},
-					signal ? { signal } : undefined,
+					requestOptions,
 				);
 
 				const message = response.choices[0]?.message;
@@ -168,6 +177,12 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 				const messages = request.messages;
 				const reasoningConfig = getReasoningConfig(request.thinkingBudget);
 
+				const requestOptions = {
+					...(signal !== undefined ? { signal } : {}),
+					...(request.maxRetries !== undefined
+						? { maxRetries: request.maxRetries }
+						: {}),
+				};
 				const stream = await client.chat.completions.create(
 					{
 						model: request.model,
@@ -194,7 +209,7 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 							},
 						}),
 					},
-					{ signal },
+					requestOptions,
 				);
 
 				// Providers differ on when usage shows up: OpenAI only sends it in a

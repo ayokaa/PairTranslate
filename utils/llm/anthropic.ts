@@ -102,6 +102,12 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 					maxTokens,
 				);
 
+				const requestOptions = {
+					...(signal !== undefined ? { signal } : {}),
+					...(request.maxRetries !== undefined
+						? { maxRetries: request.maxRetries }
+						: {}),
+				};
 				const response = await client.beta.messages.create(
 					{
 						model: request.model,
@@ -121,7 +127,7 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 							},
 						}),
 					},
-					{ signal },
+					requestOptions,
 				);
 
 				const content =
@@ -171,6 +177,15 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 					maxTokens,
 				);
 
+				const requestOptions =
+					signal !== undefined || request.maxRetries !== undefined
+						? {
+								...(signal !== undefined ? { signal } : {}),
+								...(request.maxRetries !== undefined
+									? { maxRetries: request.maxRetries }
+									: {}),
+							}
+						: undefined;
 				const responseStream = await client.beta.messages.create(
 					{
 						model: request.model,
@@ -191,7 +206,7 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 							},
 						}),
 					},
-					signal ? { signal } : undefined,
+					requestOptions,
 				);
 
 				const usage = {

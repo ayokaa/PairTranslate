@@ -92,6 +92,59 @@ export function resolveQueueSettings(
 	};
 }
 
+export interface SelectionQueuePlan {
+	primaryModelId: string | undefined;
+	fallbackModelId: string | undefined;
+	hasPrimary: boolean;
+	hasFallback: boolean;
+	primaryLimits: EffectiveQueueSettings;
+	fallbackLimits: EffectiveQueueSettings | undefined;
+	initialLimits: EffectiveQueueSettings;
+}
+
+/**
+ * Resolve content-side scheduling limits for a model selection with an optional
+ * fallback. Uses primary limits while primary exists and is healthy; switches
+ * to fallback limits when primary is degraded or has been removed from settings.
+ */
+export function resolveSelectionQueuePlan(
+	services: Record<string, ServiceSettings>,
+	defaults: QueueControlSettings,
+	selection: ModelSelectionSettings | undefined,
+): SelectionQueuePlan {
+	const primaryModelId = selection?.modelId;
+	const rawFallbackId = selection?.fallback?.modelId;
+	const hasPrimary = Boolean(
+		primaryModelId && findServiceForModelRef(services, primaryModelId),
+	);
+	const hasFallback = Boolean(
+		rawFallbackId &&
+			rawFallbackId !== primaryModelId &&
+			findServiceForModelRef(services, rawFallbackId),
+	);
+	const fallbackModelId = hasFallback ? rawFallbackId : undefined;
+	const primaryLimits = resolveQueueSettings(
+		services,
+		defaults,
+		primaryModelId,
+	);
+	const fallbackLimits = fallbackModelId
+		? resolveQueueSettings(services, defaults, fallbackModelId)
+		: undefined;
+	const initialLimits =
+		!hasPrimary && fallbackLimits ? fallbackLimits : primaryLimits;
+
+	return {
+		primaryModelId,
+		fallbackModelId,
+		hasPrimary,
+		hasFallback,
+		primaryLimits,
+		fallbackLimits,
+		initialLimits,
+	};
+}
+
 export function getSupportedThinkingBudgets(
 	model: LLMModelSettings | undefined,
 ): ThinkingBudget[] {

@@ -18,7 +18,11 @@ export type QueueHubOptions = {
 export type QueueHub = {
 	queue(modelId: string): ModelQueue;
 	refresh(): void;
-	subscribe(modelId: string): AsyncGenerator<TranslateQueueStatus>;
+	resetFallbackCooldown(modelId: string): void;
+	subscribe(
+		modelId: string,
+		signal?: AbortSignal,
+	): AsyncGenerator<TranslateQueueStatus>;
 };
 
 export const createQueueHub = (
@@ -52,47 +56,79 @@ export const createQueueHub = (
 				queue.updateLimits(limits(modelId));
 			});
 		},
-		subscribe(modelId) {
+		resetFallbackCooldown(modelId) {
+			queues.get(modelId)?.resetFallbackCooldown?.();
+		},
+		subscribe(modelId, signal) {
 			const queue = getQueue(modelId);
 			const listeners = subscribers.get(modelId) ?? new Set();
 			subscribers.set(modelId, listeners);
 
-			return (async function* generator(initial: TranslateQueueStatus) {
-				let resolver: ((status: TranslateQueueStatus) => void) | null = null;
-				let last: TranslateQueueStatus | null = null;
+			let closed = Boolean(signal?.aborted);
+			let resolver: ((status: TranslateQueueStatus | null) => void) | null =
+				null;
+			let last: TranslateQueueStatus | null = null;
 
-				const listener = (status: TranslateQueueStatus) => {
-					if (resolver) {
-						const resolve = resolver;
-						resolver = null;
-						resolve(status);
-						return;
-					}
-					last = status;
-				};
+			const listener = (status: TranslateQueueStatus) => {
+				if (closed) return;
+				if (resolver) {
+					const resolve = resolver;
+					resolver = null;
+					resolve(status);
+					return;
+				}
+				last = status;
+			};
 
+			const close = () => {
+				if (closed) return;
+				closed = true;
+				listeners.delete(listener);
+				signal?.removeEventListener("abort", close);
+				if (resolver) {
+					const resolve = resolver;
+					resolver = null;
+					resolve(null);
+				}
+			};
+
+			const inner = (async function* generator(initial: TranslateQueueStatus) {
+				if (closed) return;
 				listeners.add(listener);
-
+				signal?.addEventListener("abort", close, { once: true });
 				yield initial;
 				try {
-					while (true) {
+					while (!closed) {
 						if (last) {
 							const next = last;
 							last = null;
 							yield next;
 							continue;
 						}
-						const nextStatus = await new Promise<TranslateQueueStatus>(
+						const nextStatus = await new Promise<TranslateQueueStatus | null>(
 							(resolve) => {
+								if (closed) {
+									resolve(null);
+									return;
+								}
 								resolver = resolve;
 							},
 						);
+						if (!nextStatus || closed) break;
 						yield nextStatus;
 					}
 				} finally {
-					listeners.delete(listener);
+					close();
 				}
 			})(queue.status());
+
+			const originalReturn = inner.return.bind(inner);
+			inner.return = async (...args) => {
+				close();
+				return originalReturn(...args);
+			};
+
+			return inner;
 		},
 	};
 };

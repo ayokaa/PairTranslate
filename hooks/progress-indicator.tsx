@@ -8,14 +8,21 @@ import {
 	useContext,
 } from "solid-js";
 import { TRANSLATION_ACTIVITY_EVENT } from "~/utils/constants";
+import { findServiceForModelRef } from "~/utils/settings/services";
 import type { TranslateQueueStatus } from "~/utils/types";
 import { useSettings } from "./settings";
+
+type TrackedRequest = {
+	key: symbol;
+	modelId: string;
+	fallbackModelId?: string;
+};
 
 type ProgressIndicatorContextValue = {
 	counter: Accessor<number>;
 	modelId: Accessor<string | undefined>;
 	status: Accessor<TranslateQueueStatus | undefined>;
-	beginRequest(modelId: string): () => void;
+	beginRequest(modelId: string, fallbackModelId?: string): () => void;
 	enabled: Accessor<boolean>;
 };
 
@@ -23,9 +30,7 @@ const ProgressIndicatorContext = createContext<ProgressIndicatorContextValue>();
 
 export function ProgressIndicatorProvider(props: { children: JSX.Element }) {
 	const { settings } = useSettings();
-	const [requests, setRequests] = createSignal<
-		[key: symbol, modelId: string][]
-	>([]);
+	const [requests, setRequests] = createSignal<TrackedRequest[]>([]);
 	const [status, setStatus] = createSignal<TranslateQueueStatus>();
 	const enabled = createMemo(() => settings.basic.progressIndicationEnabled);
 
@@ -37,42 +42,161 @@ export function ProgressIndicatorProvider(props: { children: JSX.Element }) {
 		);
 	});
 
-	const beginRequest = (id: string) => {
+	const beginRequest = (modelId: string, fallbackModelId?: string) => {
 		const key = Symbol();
-		setRequests((prev) => [...prev, [key, id]]);
-		return () => setRequests((prev) => prev.filter(([k]) => k !== key));
+		setRequests((prev) => [...prev, { key, modelId, fallbackModelId }]);
+		return () => setRequests((prev) => prev.filter((item) => item.key !== key));
 	};
 
+	const activeRequest = createMemo(
+		() => {
+			const reqs = requests();
+			if (reqs.length === 0) return undefined;
+			const latest = reqs[reqs.length - 1];
+			return {
+				modelId: latest.modelId,
+				fallbackModelId: latest.fallbackModelId,
+			};
+		},
+		undefined,
+		{
+			equals: (prev, next) =>
+				prev?.modelId === next?.modelId &&
+				prev?.fallbackModelId === next?.fallbackModelId,
+		},
+	);
+
 	const activeModel = createMemo(() => {
-		const reqs = requests();
-		if (reqs.length === 0) return undefined;
-		return reqs[reqs.length - 1][1];
+		const current = activeRequest();
+		if (!current) return undefined;
+		const hasPrimary = Boolean(
+			findServiceForModelRef(settings.services, current.modelId),
+		);
+		const hasFallback = Boolean(
+			current.fallbackModelId &&
+				current.fallbackModelId !== current.modelId &&
+				findServiceForModelRef(settings.services, current.fallbackModelId),
+		);
+		if (!hasPrimary && hasFallback) {
+			return current.fallbackModelId;
+		}
+		return current.modelId;
 	});
 
 	createEffect(() => {
-		const currentModel = activeModel();
-		if (!currentModel) {
+		const current = activeRequest();
+		if (!current) {
+			setStatus(undefined);
+			return;
+		}
+
+		const hasPrimary = Boolean(
+			findServiceForModelRef(settings.services, current.modelId),
+		);
+		const fallbackId =
+			current.fallbackModelId &&
+			current.fallbackModelId !== current.modelId &&
+			findServiceForModelRef(settings.services, current.fallbackModelId)
+				? current.fallbackModelId
+				: undefined;
+
+		const primaryId = hasPrimary ? current.modelId : undefined;
+		const targetId = primaryId ?? fallbackId;
+		if (!targetId) {
 			setStatus(undefined);
 			return;
 		}
 
 		setStatus(undefined);
-		let cancelled = false;
-		const subscription = window.rpc.queueStatus(currentModel);
+		const controller = new AbortController();
+		let fallbackController: AbortController | undefined;
+		let primaryStatus: TranslateQueueStatus | undefined;
+		let fallbackStatus: TranslateQueueStatus | undefined;
 
+		const isFallbackActive = (nextFallback?: TranslateQueueStatus) =>
+			Boolean(
+				nextFallback && (nextFallback.running > 0 || nextFallback.queued > 0),
+			);
+
+		const stopFallbackSub = () => {
+			fallbackController?.abort();
+			fallbackController = undefined;
+			fallbackStatus = undefined;
+		};
+
+		const syncStatus = () => {
+			if (controller.signal.aborted) return;
+			const degraded = Boolean(primaryStatus?.fallbackDegraded);
+			if (fallbackId && (degraded || isFallbackActive(fallbackStatus))) {
+				if (fallbackStatus) {
+					setStatus(fallbackStatus);
+				}
+				return;
+			}
+			if (primaryStatus) {
+				setStatus(primaryStatus);
+			}
+		};
+
+		const ensureFallbackSub = () => {
+			if (!fallbackId || fallbackController || controller.signal.aborted) {
+				return;
+			}
+			const subController = new AbortController();
+			fallbackController = subController;
+			const subscription = window.rpc.queueStatus(
+				fallbackId,
+				subController.signal,
+			);
+			void (async () => {
+				try {
+					for await (const update of subscription) {
+						if (controller.signal.aborted || subController.signal.aborted) {
+							break;
+						}
+						fallbackStatus = update;
+						if (!primaryStatus?.fallbackDegraded && !isFallbackActive(update)) {
+							stopFallbackSub();
+							syncStatus();
+							break;
+						}
+						syncStatus();
+					}
+				} catch (error) {
+					console.debug("Fallback queue status subscription stopped", error);
+				} finally {
+					void subscription.return?.();
+				}
+			})();
+		};
+
+		const subscription = window.rpc.queueStatus(targetId, controller.signal);
 		void (async () => {
 			try {
 				for await (const update of subscription) {
-					if (cancelled) break;
-					setStatus(update);
+					if (controller.signal.aborted) break;
+					if (!primaryId) {
+						setStatus(update);
+						continue;
+					}
+					primaryStatus = update;
+					if (update.fallbackDegraded && fallbackId) {
+						ensureFallbackSub();
+					} else if (fallbackController && !isFallbackActive(fallbackStatus)) {
+						stopFallbackSub();
+					}
+					syncStatus();
 				}
 			} catch (error) {
 				console.debug("Queue status subscription stopped", error);
+			} finally {
+				void subscription.return?.();
 			}
 		})();
 
 		onCleanup(() => {
-			cancelled = true;
+			controller.abort();
+			stopFallbackSub();
 			void subscription.return?.();
 		});
 	});
