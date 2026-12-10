@@ -448,11 +448,13 @@ test("primary 429 ejects queued requests onto fallback channel at fallback's own
 	let primaryCalls = 0;
 	let fallbackInFlight = 0;
 	let maxFallbackInFlight = 0;
-	const fallbackGates: Array<PromiseWithResolvers<ChatResponse<unknown>>> = [];
+	const primaryGate = Promise.withResolvers<void>();
+	const fallbackGate = Promise.withResolvers<void>();
 
 	chatHandler = async (request) => {
 		if (request.model === "primary-model") {
 			primaryCalls += 1;
+			await primaryGate.promise;
 			throw new LLMError(
 				LLMErrorType.RATE_LIMIT_ERROR,
 				"429 insufficient balance",
@@ -461,16 +463,22 @@ test("primary 429 ejects queued requests onto fallback channel at fallback's own
 		}
 		fallbackInFlight += 1;
 		maxFallbackInFlight = Math.max(maxFallbackInFlight, fallbackInFlight);
-		const gate = Promise.withResolvers<ChatResponse<unknown>>();
-		fallbackGates.push(gate);
 		try {
-			return await gate.promise;
+			await fallbackGate.promise;
+			const message = request.messages.at(-1)?.content ?? "";
+			const text = message.match(/<target>(.*?)<\/target>/)?.[1];
+			const translation = `译-${text}`;
+			return {
+				output: translation,
+				content: translation,
+				usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10 },
+			};
 		} finally {
 			fallbackInFlight -= 1;
 		}
 	};
 
-	const { unary } = await createTranslateService();
+	const { unary, queueStatus } = await createTranslateService();
 	const options = {
 		modelId: PRIMARY_MODEL_ID,
 		fallback: { modelId: FALLBACK_MODEL_ID },
@@ -483,27 +491,26 @@ test("primary 429 ejects queued requests onto fallback channel at fallback's own
 		unary(ctx, options, text),
 	);
 
+	for await (const status of queueStatus(PRIMARY_MODEL_ID)) {
+		if (status.running === 1 && status.queued === promises.length - 1) break;
+	}
+	primaryGate.resolve();
+
 	// Wait briefly until all 4 requests reach the fallback channel concurrently.
-	for (let i = 0; i < 20 && fallbackGates.length < 4; i++) {
+	for (let i = 0; i < 20 && fallbackInFlight < promises.length; i++) {
 		await new Promise((resolve) => setTimeout(resolve, 5));
 	}
 
+	fallbackGate.resolve();
 	expect(primaryCalls).toBe(1);
 	expect(maxFallbackInFlight).toBe(4);
-	fallbackGates.forEach((gate, i) => {
-		gate.resolve({
-			output: `译-${i}`,
-			content: `译-${i}`,
-			usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10 },
-		});
-	});
 
 	const results = await Promise.all(promises);
 	expect(results.map((r) => r.output)).toEqual([
-		"译-0",
-		"译-1",
-		"译-2",
-		"译-3",
+		"译-A",
+		"译-B",
+		"译-C",
+		"译-D",
 	]);
 });
 
