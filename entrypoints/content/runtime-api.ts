@@ -3,6 +3,7 @@ export const CONTENT_TRANSLATE_EVENT = "pair-translate:translate-page";
 export const PAGE_TRANSLATION_MESSAGE = "pair-translate:page-translation";
 
 export type ContentAction =
+	| { kind: "inspect" }
 	| { kind: "translate"; enabled?: boolean }
 	| { kind: "event"; event: Event }
 	| { kind: "summary" }

@@ -10,6 +10,7 @@ import {
 import { getMarkdownFromSection } from "~/utils/markdown";
 import { createNotifier } from "~/utils/notify";
 import { EDITABLE_SELECTOR, isVisiblePageContent } from "~/utils/page-content";
+import { isTranslationMutation, PARAGRAPH_INVALIDATED_EVENT } from "./mutation";
 import { pendingRevealAnimations, watchRevealAnimations } from "./reveal";
 import type {
 	ChainedGeneratorFn,
@@ -321,10 +322,25 @@ export async function* elementWalker(state: State): SectionGenerator {
 
 	const mutationHandler: MutationCallback = (mutations) => {
 		for (const mutation of mutations) {
+			if (isTranslationMutation(mutation)) continue;
 			if (mutation.type === "attributes") {
 				const target = mutation.target as Element;
 				queuePresentationScan(target);
 				continue;
+			}
+			if (
+				mutation.type === "characterData" ||
+				[...mutation.addedNodes].some(
+					(node) => node.nodeType === Node.TEXT_NODE,
+				)
+			) {
+				const parent =
+					mutation.target instanceof Element
+						? mutation.target
+						: mutation.target.parentElement;
+				if (parent) {
+					queuePresentationScan(parent);
+				}
 			}
 			for (const node of mutation.addedNodes) {
 				if (node.nodeType === Node.ELEMENT_NODE) {
@@ -353,16 +369,28 @@ export async function* elementWalker(state: State): SectionGenerator {
 			subtree: true,
 			attributes: true,
 			attributeFilter: ["class", "style", "hidden", "aria-hidden", "open"],
-			characterData: false,
+			characterData: true,
+			characterDataOldValue: true,
 		});
 	};
 
+	const onInvalidated = (event: Event) => {
+		const parent = (event as CustomEvent<{ parent: Element }>).detail.parent;
+		if (parent.isConnected) {
+			rootsList.push(new WeakRef(parent));
+			notifier.notify();
+		}
+	};
+	if (state.listenNew)
+		window.addEventListener(PARAGRAPH_INVALIDATED_EVENT, onInvalidated);
 	const onResize = () => {
 		for (const ref of observedRoots) rootsList.push(ref);
 		notifier.notify();
 	};
 	const cleanup = () => {
 		observer?.disconnect();
+		if (state.listenNew)
+			window.removeEventListener(PARAGRAPH_INVALIDATED_EVENT, onInvalidated);
 		for (const ref of observedRoots) {
 			ref.deref()?.removeEventListener("animationend", onPresentationChange);
 			ref.deref()?.removeEventListener("transitionend", onPresentationChange);
@@ -391,18 +419,26 @@ export async function* elementWalker(state: State): SectionGenerator {
 	const findTextElements = async function* (
 		root: Node,
 	): AsyncGenerator<Element> {
-		const walker = createElementWalker(root);
+		let walker: TreeWalker | undefined = createElementWalker(root);
 		let node = walker.nextNode();
+		let element: Element | undefined;
 
-		while (node && !state.signal?.aborted) {
-			const element = node as Element;
-			if (judgeText(element)) {
-				node = skipSubtree(walker);
-				yield element;
-			} else {
-				node = walker.nextNode();
-				yield* findTextElementsInSpecialContainer(element);
+		try {
+			while (node && !state.signal?.aborted) {
+				element = node as Element;
+				if (judgeText(element)) {
+					node = skipSubtree(walker);
+					yield element;
+				} else {
+					node = walker.nextNode();
+					yield* findTextElementsInSpecialContainer(element);
+				}
+				element = undefined;
 			}
+		} finally {
+			node = null;
+			element = undefined;
+			walker = undefined;
 		}
 	};
 
@@ -477,6 +513,13 @@ export async function* elementWalker(state: State): SectionGenerator {
 			yield* splitParagraph(element);
 		}
 	};
+	const scanRoot = async function* (root: Node): SectionGenerator {
+		if (root instanceof Element) yield* findTextElementsAndSplit(root);
+		else {
+			for await (const child of findTextElements(root))
+				yield* splitParagraph(child);
+		}
+	};
 
 	const onAbort = () => notifier.notify();
 	state.signal?.addEventListener("abort", onAbort);
@@ -498,15 +541,35 @@ export async function* elementWalker(state: State): SectionGenerator {
 			if (rootsList.length === 0) await notifier.wait();
 			if (state.signal?.aborted) break;
 			const pendingRoots = rootsList.splice(0);
-			const elements = new Set(pendingRoots.map((ref) => ref.deref()));
-			for (const element of elements) {
-				if (!element?.isConnected) continue;
-				if (element instanceof Element)
-					yield* findTextElementsAndSplit(element);
-				else {
-					for await (const child of findTextElements(element))
-						yield* splitParagraph(child);
+			const seen = new WeakSet<Node>();
+			let root: Node | undefined;
+			let scanner: SectionGenerator | undefined;
+			let next: IteratorResult<DOMSection> | undefined;
+			try {
+				for (let index = 0; index < pendingRoots.length; index++) {
+					root = pendingRoots[index].deref();
+					if (!root?.isConnected || seen.has(root)) {
+						root = undefined;
+						continue;
+					}
+					seen.add(root);
+					scanner = scanRoot(root);
+					root = undefined;
+					for (;;) {
+						next = await scanner.next();
+						if (next.done) break;
+						yield next.value;
+						next = undefined;
+					}
+					next = undefined;
+					scanner = undefined;
 				}
+			} finally {
+				root = undefined;
+				next = undefined;
+				await scanner?.return?.(undefined);
+				scanner = undefined;
+				pendingRoots.length = 0;
 			}
 		}
 	} finally {
@@ -518,10 +581,19 @@ export async function* elementWalker(state: State): SectionGenerator {
 // Track visible source nodes (text or atomic math), not just a range's start: a presentation
 // change can reveal new inline text while retaining the same paragraph start.
 export async function* emittedFilter(
-	_state: State,
+	state: State,
 	prev: SectionGenerator,
 ): SectionGenerator {
-	const covered = new WeakSet<Node>();
+	const covered = new WeakMap<
+		Node,
+		{ parent: Node | null; text: string | null }
+	>();
+	const isCovered = (node: Node) => {
+		const value = covered.get(node);
+		return value?.parent === node.parentNode && value.text === node.textContent;
+	};
+	const markCovered = (node: Node) =>
+		covered.set(node, { parent: node.parentNode, text: node.textContent });
 	const mathSelector =
 		"math, mjx-container, .katex, .mwe-math-element, .math.inline, .math.display";
 	const visibleSources = (node: Node): Node[] => {
@@ -557,42 +629,70 @@ export async function* emittedFilter(
 	};
 	const uncovered = function* (node: Node): Generator<Node> {
 		const texts = visibleSources(node);
-		if (texts.length === 0 || texts.every((text) => covered.has(text))) return;
-		if (texts.every((text) => !covered.has(text)) && !hasHiddenContent(node)) {
+		if (texts.length === 0 || texts.every((text) => isCovered(text))) return;
+		if (texts.every((text) => !isCovered(text)) && !hasHiddenContent(node)) {
 			yield node;
 		} else {
 			for (const child of node.childNodes) yield* uncovered(child);
 		}
 	};
-	for await (const section of prev) {
+	const collect = (section: DOMSection): DOMSection[] => {
 		const nodes: Node[] = [];
 		for (let node: Node | null = section[0]; node; node = node.nextSibling) {
 			nodes.push(node);
 			if (node === section[1]) break;
 		}
 		const texts = nodes.flatMap(visibleSources);
-		if (texts.length === 0) continue;
+		if (texts.length === 0) return [];
 		if (
-			texts.every((text) => !covered.has(text)) &&
+			texts.every((text) => !isCovered(text)) &&
 			!nodes.some(hasHiddenContent)
 		) {
-			for (const text of texts) covered.add(text);
-			yield section;
-			continue;
+			for (const text of texts) markCovered(text);
+			return [section];
 		}
-		const additions = nodes.flatMap((node) => [...uncovered(node)]);
+		const output: DOMSection[] = [];
 		let start: Node | undefined;
 		let end: Node | undefined;
-		for (const node of additions) {
-			for (const text of visibleSources(node)) covered.add(text);
+		for (const node of nodes.flatMap((value) => [...uncovered(value)])) {
+			for (const text of visibleSources(node)) markCovered(text);
 			if (start && end && end.nextSibling !== node) {
-				yield [start, end];
+				output.push([start, end]);
 				start = undefined;
 			}
 			start ??= node;
 			end = node;
 		}
-		if (start && end) yield [start, end];
+		if (start && end) output.push([start, end]);
+		return output;
+	};
+	const invalidate = (event: Event) => {
+		for (const node of (event as CustomEvent<{ nodes: Node[] }>).detail.nodes)
+			covered.delete(node);
+	};
+	if (state.listenNew)
+		window.addEventListener(PARAGRAPH_INVALIDATED_EVENT, invalidate);
+	const iterator = prev[Symbol.asyncIterator]();
+	let next: IteratorResult<DOMSection> | undefined;
+	let output: DOMSection[] = [];
+	let section: DOMSection | undefined;
+	try {
+		for (;;) {
+			next = await iterator.next();
+			if (next.done) break;
+			output = collect(next.value);
+			next = undefined;
+			for (section of output) yield section;
+			section = undefined;
+			output.length = 0;
+		}
+	} finally {
+		next = undefined;
+		section = undefined;
+		output.length = 0;
+		await iterator.return?.(undefined);
+		if (state.listenNew)
+			window.removeEventListener(PARAGRAPH_INVALIDATED_EVENT, invalidate);
 	}
 }
 
@@ -600,22 +700,34 @@ export async function* textContentFilter(
 	state: State,
 	prev: SectionGenerator,
 ): SectionGenerator {
-	for await (const section of prev) {
-		const text =
-			getTextFromSection(section).trim() ||
-			getMarkdownFromSection(section).trim();
-
-		if (!hasMeaningfulChars(text)) {
-			continue;
+	const iterator = prev[Symbol.asyncIterator]();
+	let next: IteratorResult<DOMSection> | undefined;
+	let section: DOMSection | undefined;
+	try {
+		for (;;) {
+			next = await iterator.next();
+			if (next.done) break;
+			section = next.value;
+			next = undefined;
+			try {
+				const text =
+					getTextFromSection(section).trim() ||
+					getMarkdownFromSection(section).trim();
+				if (
+					!hasMeaningfulChars(text) ||
+					COMMON_SKIP_PATTERNS.test(text) ||
+					state.extraTextFilter?.test(text)
+				)
+					continue;
+				yield section;
+			} finally {
+				section = undefined;
+			}
 		}
-		if (COMMON_SKIP_PATTERNS.test(text)) {
-			continue;
-		}
-		if (state.extraTextFilter?.test(text)) {
-			continue;
-		}
-
-		yield section;
+	} finally {
+		next = undefined;
+		section = undefined;
+		await iterator.return?.(undefined);
 	}
 }
 

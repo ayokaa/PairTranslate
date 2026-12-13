@@ -12,6 +12,13 @@ import type { TranslationResponse } from "~/utils/translation-result";
 
 export type SectionTextPair = [DOMSection, string, tokens?: InlineTokenMap];
 
+// Reuse a reason created outside DOM callbacks so an abort stack cannot keep
+// the mutation's removed paragraphs alive through a surviving batch.
+const removedBatch = new DOMException(
+	"Translation batch removed",
+	"AbortError",
+);
+
 function extractSectionPair(section: DOMSection): SectionTextPair {
 	const { text, tokens } = getTokenizedMarkdownFromSection(section);
 	return [section, text, tokens];
@@ -117,6 +124,9 @@ export function createFullPageBatches(
 	}
 
 	function createBatch(members: SectionTextPair[]) {
+		const lookupMembers = [...members];
+		const indices = new Map(members.map((member, index) => [member, index]));
+		const lookupController = new AbortController();
 		let cached: TranslationResponse<string[]> | undefined;
 		const [sections, setSections] = createSignal(members);
 		const batch: FullPageBatch = {
@@ -133,7 +143,13 @@ export function createFullPageBatches(
 				owners.delete(section);
 				const remaining = sections().filter(([node]) => node !== section);
 				setSections(remaining);
+				const removed = lookupMembers.findIndex(([node]) => node === section);
+				if (removed !== -1) {
+					indices.delete(lookupMembers[removed]);
+					lookupMembers.splice(removed, 1);
+				}
 				if (!remaining.length) {
+					lookupController.abort(removedBatch);
 					misses.delete(batch);
 					discard(batch);
 					batch.settled();
@@ -143,7 +159,9 @@ export function createFullPageBatches(
 		for (const [section] of members) owners.set(section, batch);
 		return {
 			batch,
-			members,
+			members: lookupMembers,
+			indices,
+			signal: AbortSignal.any([controller.signal, lookupController.signal]),
 			serve(response: TranslationResponse<string[]>) {
 				cached = response;
 			},
@@ -168,11 +186,11 @@ export function createFullPageBatches(
 		if (!round.length) return;
 		probing = true;
 		void Promise.all(
-			round.map(async ({ members }) => {
+			round.map(async ({ members, signal }) => {
 				try {
 					return await lookup(
 						members.map(([, text]) => text),
-						controller.signal,
+						signal,
 					);
 				} catch {
 					// Let the normal translation path report lookup/transport errors.
@@ -182,7 +200,7 @@ export function createFullPageBatches(
 		).then((responses) => {
 			if (controller.signal.aborted) return;
 			batchUpdates(() => {
-				round.forEach(({ batch, members, serve }, i) => {
+				round.forEach(({ batch, members, indices, serve }, i) => {
 					const response = responses[i];
 					const remaining = batch.sections();
 					// Every member was removed while the lookup was in flight.
@@ -193,13 +211,17 @@ export function createFullPageBatches(
 					}
 					if (remaining === members) serve(response);
 					else {
-						const indices = remaining.map((pair) => members.indexOf(pair));
+						const positions = remaining.map((pair) => indices.get(pair) ?? -1);
 						const skipped = response.skipped;
 						serve({
-							output: indices.map((index) => response.output[index]),
+							...response,
+							output: positions.map((index) => response.output[index]),
 							skipped: Array.isArray(skipped)
-								? indices.map((index) => skipped[index])
+								? positions.map((index) => skipped[index])
 								: skipped,
+							errors:
+								response.errors &&
+								positions.map((index) => response.errors?.[index]),
 						});
 					}
 					publish(batch);
@@ -221,8 +243,17 @@ export function createFullPageBatches(
 	});
 
 	return {
+		stats: () => ({
+			pending: pending.size + (carry ? 1 : 0),
+			running: running.size,
+			misses: misses.size,
+			retainedMembers: owners.size,
+		}),
 		get scanWindow() {
 			return currentLimits.maxBatchSize * currentLimits.requestConcurrency;
+		},
+		get batchSize() {
+			return currentLimits.maxBatchSize;
 		},
 		updateLimits(next: EffectiveQueueSettings) {
 			currentLimits = next;

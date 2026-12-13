@@ -9,6 +9,7 @@ import {
 	on,
 	onCleanup,
 	Show,
+	untrack,
 } from "solid-js";
 import { usePageContext } from "@/hooks/page-context";
 import {
@@ -219,9 +220,27 @@ export const BatchRender = (props: BatchRenderProps) => {
 	// A batch never gains members after it is dispatched, it only loses them as
 	// sections leave the viewport. Freeze the members it was created with so a
 	// removal re-renders without re-requesting translations for the survivors.
-	const members = props.sections;
-	const active = createMemo(() => new Set(props.sections));
-	const texts = createMemo(() => members.map(([, text]) => text));
+	// Keep request indices and primitive input stable; removed DOM pairs must be released.
+	const snapshot = untrack(() =>
+		props.sections.map(([, text, tokens]) => ({
+			text,
+			keys: new Set(tokens?.keys()),
+		})),
+	);
+	const indices = untrack(
+		() => new Map(props.sections.map((pair, index) => [pair, index])),
+	);
+	onCleanup(() => indices.clear());
+	createEffect(() => {
+		const active = new Set(props.sections);
+		for (const pair of indices.keys())
+			if (!active.has(pair)) indices.delete(pair);
+	});
+	const members = createMemo(
+		() =>
+			new Map(props.sections.map((pair) => [indices.get(pair) ?? -1, pair])),
+	);
+	const texts = () => snapshot.map(({ text }) => text);
 	const [getter, retry] = createBatchTranslation(texts, {
 		promptId: PROMPT_ID.batchTranslate,
 		takeCached: props.takeCached,
@@ -243,7 +262,7 @@ export const BatchRender = (props: BatchRenderProps) => {
 			const errorKey = validateInlineTokens(
 				source,
 				output,
-				members[index]?.[2],
+				snapshot[index]?.keys,
 			);
 			return errorKey ? t(errorKey) : undefined;
 		},
@@ -272,31 +291,30 @@ export const BatchRender = (props: BatchRenderProps) => {
 	);
 
 	return (
-		<For each={getter()}>
-			{(item, index) => (
-				<Show when={active().has(members[index()])}>
+		<For each={[...members().keys()]}>
+			{(index) => {
+				const pair = members().get(index);
+				if (!pair) return null;
+				const item = () => getter()[index];
+				return (
 					<TranslationRender
-						text={item()}
-						loading={item.loading}
-						skipped={item.skipped}
-						error={item.error?.message}
-						section={members[index()][0]}
-						source={members[index()][1]}
-						tokens={members[index()][2]}
+						text={item()?.()}
+						loading={item()?.loading ?? true}
+						skipped={item()?.skipped ?? false}
+						error={item()?.error?.message}
+						section={pair[0]}
+						source={pair[1]}
+						tokens={pair[2]}
 						hideOriginal={hideOriginal()}
 						showLanguageIcon={showLanguageIcon()}
 						showTranslationActions={showTranslationActions()}
-						onRetry={() => {
-							if (getter().every((i) => i.error)) {
-								retry();
-							} else {
-								retry(index());
-							}
-						}}
-						onDelete={() => props.onDelete?.(members[index()][0])}
+						onRetry={() =>
+							getter().every((result) => result.error) ? retry() : retry(index)
+						}
+						onDelete={() => props.onDelete?.(pair[0])}
 					/>
-				</Show>
-			)}
+				);
+			}}
 		</For>
 	);
 };
@@ -316,6 +334,7 @@ interface TranslationRenderProps {
 	onDelete?: () => void;
 }
 export const TranslationRender = (props: TranslationRenderProps) => {
+	onCleanup(() => removeTranslationObservation(props.section[0]));
 	createEffect(() => {
 		if (
 			!props.loading &&
