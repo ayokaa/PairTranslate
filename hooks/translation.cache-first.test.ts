@@ -85,6 +85,29 @@ test("cached translations render without starting or waiting for context", async
 	expect(unary).not.toHaveBeenCalled();
 });
 
+test("a preloaded miss and disabled cache do not repeat the cache preflight", async () => {
+	const prepare = mock(async () => {});
+	const [read] = start(prepare, { takeCached: () => null });
+	await flush();
+	expect(read()[0]()).toBe("fresh translation");
+	expect(cachedUnary).not.toHaveBeenCalled();
+	expect(prepare).toHaveBeenCalledTimes(1);
+	const [uncached] = start(prepare, { cacheEnabled: () => false });
+	await flush();
+	expect(uncached()[0]()).toBe("fresh translation");
+	expect(cachedUnary).not.toHaveBeenCalled();
+});
+
+test("a failed cache preflight continues through ordinary translation", async () => {
+	cachedUnary.mockRejectedValue(new Error("cache unavailable"));
+	const prepare = mock(async () => {});
+	const [read] = start(prepare);
+	await flush();
+	expect(read()[0]()).toBe("fresh translation");
+	expect(prepare).toHaveBeenCalledTimes(1);
+	expect(unary).toHaveBeenCalledTimes(1);
+});
+
 test("a miss waits for context and sends it with the actual translation", async () => {
 	const context = Promise.withResolvers<void>();
 	const [hint, setHint] = createSignal<string>();

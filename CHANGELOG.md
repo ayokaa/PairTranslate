@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep page translation in the ready browsing controls, retain its paragraphs while opening translation panels or summaries, and share progress and document styles across those views. Load Markdown and math renderers only when formatted output needs them.
+- Dispatch the first available cache batch separately, reuse completed cache preflights and equivalent in-flight requests, and let subscribers cancel independently. Keep forced retries separate and continue translation when a cache preflight fails.
+
 - Share paragraph ownership across visible and full-page translation. Automatically recover changed text, release empty batches and removed DOM nodes, and preserve surviving result indices without repeating their requests.
 
 - Load translation and summary capabilities on demand while keeping floating controls and the first shortcut available. Keep idle frames lightweight, run automatic language detection in the background, and load math styles only for rendered formulas. Cancel pending mounts on disable and dispatch the initial visible batch on the next frame.

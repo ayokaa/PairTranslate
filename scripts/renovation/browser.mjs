@@ -135,6 +135,20 @@ export async function installModel(browser, behavior = {}) {
 			globalThis.fixtureBehavior = behavior;
 			globalThis.fixtureRunning = 0;
 			globalThis.fixturePeak = 0;
+			globalThis.fixtureRPC = {};
+			globalThis.fixtureEvents = [];
+			chrome.runtime.onConnect.addListener((port) => {
+				port.onMessage.addListener((message) => {
+					if (message.type === "start" && typeof message.method === "string") {
+						globalThis.fixtureRPC[message.method] =
+							(globalThis.fixtureRPC[message.method] ?? 0) + 1;
+						globalThis.fixtureEvents.push({
+							method: message.method,
+							time: performance.now(),
+						});
+					}
+				});
+			});
 			globalThis.fixtureGate = undefined;
 			globalThis.fetch = async (input, init) => {
 				const request = new Request(input, init);
@@ -242,6 +256,8 @@ export async function calls(browser) {
 		calls: globalThis.fixtureCalls,
 		unexpected: globalThis.fixtureUnexpected,
 		peak: globalThis.fixturePeak,
+		rpc: globalThis.fixtureRPC,
+		events: globalThis.fixtureEvents,
 	}));
 	assert.deepEqual(
 		result.unexpected,

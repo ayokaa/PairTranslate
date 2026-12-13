@@ -22,7 +22,6 @@ import {
 	useInTextPageContext,
 } from "../native-components/InTextTranslate";
 import { getDomListener } from "../parser";
-import { clearTranslationObservations } from "../web-adaptation/observations";
 
 export default () => {
 	const { settings } = useSettings();
@@ -172,7 +171,6 @@ export default () => {
 			for (const release of watches.values()) release();
 			watches.clear();
 			setBatches([]);
-			clearTranslationObservations();
 		});
 		const remove = (section: DOMSection) => {
 			watches.get(section)?.();

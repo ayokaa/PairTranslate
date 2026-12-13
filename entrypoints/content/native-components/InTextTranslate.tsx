@@ -4,20 +4,15 @@ import {
 	createMemo,
 	createSignal,
 	For,
-	Index,
 	type JSX,
-	on,
 	onCleanup,
 	Show,
 	untrack,
 } from "solid-js";
 import { usePageContext } from "@/hooks/page-context";
-import {
-	createIdleDebounce,
-	createRequestAnimationFrame,
-} from "@/hooks/throttle";
 import { Md } from "~/components/MD/Md";
 import { TranslateNodePortal } from "~/components/MPortal";
+import { createNodeObserver } from "~/hooks/observer";
 import { useSettings } from "~/hooks/settings";
 import { createBatchTranslation } from "~/hooks/translation";
 import { useWebsiteRule } from "~/hooks/website-rule";
@@ -25,7 +20,6 @@ import { DATA_TRANSLATION_TEXT, PROMPT_ID } from "~/utils/constants";
 import { copyToClipboard } from "~/utils/copy";
 import { t } from "~/utils/i18n";
 import {
-	getTokenizedMarkdownFromSection,
 	type InlineTokenMap,
 	restoreInlineMarkdown,
 	restoreInlineTokens,
@@ -33,10 +27,16 @@ import {
 } from "~/utils/markdown";
 import { getPageContext } from "~/utils/page-context";
 import type { DOMSection } from "~/utils/parser/types";
-import { resolveSelectionQueuePlan } from "~/utils/settings/services";
-import { estimateTokens } from "~/utils/token-estimate";
+import {
+	findServiceForModelRef,
+	resolveSelectionQueuePlan,
+} from "~/utils/settings/services";
 import InTextTooltip from "../components/InTextTooltip";
-import type { FullPageBatch, SectionTextPair } from "../full-page-batches";
+import {
+	createFullPageBatches,
+	type FullPageBatch,
+	type SectionTextPair,
+} from "../full-page-batches";
 import {
 	recordTranslationObservation,
 	removeTranslationObservation,
@@ -75,118 +75,65 @@ interface BatchProps {
 export const BatchInTextTranslation = (props: BatchProps) => {
 	const { settings } = useSettings();
 	const websiteRule = useWebsiteRule();
-	const [renderList, setRenderList] = createSignal([] as SectionTextPair[][], {
-		equals: false,
-	});
-
-	const pageContext = useInTextPageContext(() => renderList().length > 0);
-
-	const batchIds = new Map<DOMSection, number>();
-	let dispatched = false;
-
-	const clear = () => {
-		setRenderList([]);
-		batchIds.clear();
-		dispatched = false;
-	};
-
-	createEffect(
-		on(
-			[() => props.sections],
-			([currentSections]) => {
-				if (currentSections.size === 0) {
-					clear();
-					return;
-				}
-
-				const dispatch = () => {
-					dispatched = true;
-					const model =
-						websiteRule.inTextTranslateModel ??
-						settings.translate.inTextTranslateModel;
-					const queueSettings = resolveSelectionQueuePlan(
-						settings.services,
-						settings.queue,
-						model,
-					).initialLimits;
-					const maxBatchSize = queueSettings.maxBatchSize;
-
-					setRenderList((prev) => {
-						const maxTokensPerBatch = queueSettings.maxTokensPerBatch;
-
-						let last = prev.length; // Force a new batch
-						for (const section of currentSections) {
-							const batchId = batchIds.get(section);
-							if (batchId === undefined) {
-								const extracted = getTokenizedMarkdownFromSection(section);
-								const current: SectionTextPair = [
-									section,
-									extracted.text,
-									extracted.tokens,
-								];
-								const lastBatch = prev[last];
-								if (lastBatch !== undefined) {
-									const estimatedTokens = estimateTokens([
-										...lastBatch.map(([, text]) => text),
-										current[1],
-									]);
-									if (
-										lastBatch.length < maxBatchSize &&
-										estimatedTokens <= maxTokensPerBatch
-									) {
-										prev[last] = [...lastBatch, current];
-									} else {
-										prev.push([current]);
-										last++;
-									}
-								} else {
-									prev.push([current]);
-								}
-								batchIds.set(section, last);
-							}
-						}
-
-						for (const [section, batchId] of batchIds.entries()) {
-							if (!currentSections.has(section)) {
-								const batch = prev[batchId];
-								if (!batch) {
-									batchIds.delete(section);
-									continue;
-								}
-								const index = batch.findIndex(([el]) => el === section);
-								if (index !== -1) {
-									prev[batchId] = [
-										...batch.slice(0, index),
-										...batch.slice(index + 1),
-									];
-								}
-								batchIds.delete(section);
-							}
-						}
-
-						return prev;
-					});
-				};
-				// The initial visible set is already coalesced by the observer's
-				// frame. Dispatch it next frame; later scrolling retains its debounce.
-				dispatched
-					? createIdleDebounce(dispatch)
-					: createRequestAnimationFrame(dispatch);
-			},
-			{ defer: true },
-		),
+	const [batches, setBatches] = createSignal<FullPageBatch[]>([]);
+	const pageContext = useInTextPageContext(() => batches().length > 0);
+	const limits = createMemo(
+		() =>
+			resolveSelectionQueuePlan(
+				settings.services,
+				settings.queue,
+				websiteRule.inTextTranslateModel ??
+					settings.translate.inTextTranslateModel,
+			).initialLimits,
 	);
-
+	const queue = createFullPageBatches(
+		limits(),
+		(batch) => setBatches((current) => [...current, batch]),
+		(batch) =>
+			setBatches((current) => current.filter((value) => value !== batch)),
+	);
+	const registry = createNodeObserver();
+	const watches = new Map<DOMSection, () => void>();
+	createEffect(() => queue.updateLimits(limits()));
+	createEffect(() => {
+		const current = props.sections;
+		for (const [section, release] of watches) {
+			if (current.has(section)) continue;
+			release();
+			watches.delete(section);
+			queue.remove(section);
+		}
+		for (const section of current) {
+			if (watches.has(section)) continue;
+			const release = registry.observe(
+				section,
+				() => queue.add(section),
+				() => {
+					watches.delete(section);
+					queue.remove(section);
+					props.onDelete?.(section);
+				},
+				true,
+			);
+			if (release) watches.set(section, release);
+		}
+	});
+	onCleanup(() => {
+		for (const release of watches.values()) release();
+		watches.clear();
+	});
 	return (
-		<Index each={renderList()}>
-			{(sections) => (
+		<For each={batches()}>
+			{(batch) => (
 				<BatchRender
 					pageContext={pageContext}
-					sections={sections()}
+					sections={batch.sections()}
+					takeCached={batch.takeCached}
+					onSettled={batch.settled}
 					onDelete={props.onDelete}
 				/>
 			)}
-		</Index>
+		</For>
 	);
 };
 
@@ -244,6 +191,39 @@ export const BatchRender = (props: BatchRenderProps) => {
 	const [getter, retry] = createBatchTranslation(texts, {
 		promptId: PROMPT_ID.batchTranslate,
 		takeCached: props.takeCached,
+		cacheEnabled: () => !settings.debug?.disableCache,
+		requestScope: () => {
+			const selection =
+				websiteRule.inTextTranslateModel ??
+				settings.translate.inTextTranslateModel;
+			const connection = (modelId?: string) => {
+				const service = findServiceForModelRef(settings.services, modelId);
+				if (!service) return undefined;
+				return {
+					...Object.fromEntries(
+						Object.entries(service).filter(
+							([key]) => !["models", "name", "queue"].includes(key),
+						),
+					),
+					model:
+						service.type === "llm" && modelId
+							? Object.fromEntries(
+									Object.entries(service.models[modelId] ?? {}).filter(
+										([key]) => key !== "queue",
+									),
+								)
+							: undefined,
+				};
+			};
+			return JSON.stringify([
+				window.location?.href?.split("#", 1)[0],
+				settings.prompts[PROMPT_ID.batchTranslate],
+				connection(selection?.modelId),
+				connection(selection?.fallback?.modelId),
+				settings.summary?.pageContextModel,
+				settings.debug?.disableCache,
+			]);
+		},
 		model: () =>
 			websiteRule.inTextTranslateModel ??
 			settings.translate.inTextTranslateModel,

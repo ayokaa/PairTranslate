@@ -12,6 +12,14 @@ mock.module("~/utils/language-detection", () => ({
 mock.module("~/hooks/progress-indicator", () => ({
 	mightUseProgressIndicator: () => undefined,
 }));
+mock.module("~/hooks/observer", () => ({
+	createNodeObserver: () => ({
+		observe: (_section: unknown, enter: () => void) => {
+			enter();
+			return () => {};
+		},
+	}),
+}));
 mock.module("~/hooks/page-context", () => ({
 	usePageContext: () => ({
 		text: () => undefined,
@@ -31,7 +39,13 @@ const settings = {
 		inTextTranslationActionsEnabled: true,
 	},
 	services: {},
-	queue: { maxBatchSize: 10, maxTokensPerBatch: 10000 },
+	prompts: {},
+	queue: {
+		maxBatchSize: 10,
+		maxTokensPerBatch: 10000,
+		requestConcurrency: 4,
+		tokensPerMinute: 100000,
+	},
 };
 mock.module("~/hooks/settings", () => ({ useSettings: () => ({ settings }) }));
 mock.module("~/hooks/website-rule", () => ({ useWebsiteRule: () => ({}) }));
@@ -62,7 +76,7 @@ const { render } = await import("solid-js/web");
 const { createSignal } = await import("solid-js");
 const { BatchInTextTranslation } = await import("./InTextTranslate");
 
-// The batching effect debounces through setTimeout -> idle -> animation frame.
+// Let the queue's posted tasks and translation responses complete.
 const settle = () => new Promise((resolve) => setTimeout(resolve, 320));
 
 const addParagraph = (text: string) => {

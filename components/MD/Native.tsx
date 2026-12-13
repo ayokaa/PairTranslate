@@ -9,7 +9,7 @@ import { Dynamic } from "solid-js/web";
 import { animateEnter } from "~/hooks/animation";
 import { cn } from "~/utils/cn";
 import { acquireMathStyle } from "~/utils/math-style";
-import { loadKatex } from "./katex-loader.cjs";
+import { loadKatex } from "./katex-loader";
 
 const styles: Record<string, string> = {
 	// Headings: Hierarchical size/weight/italic for sections
@@ -91,6 +91,7 @@ const math = () => (props: { content?: string; center?: boolean }) => {
 		onCleanup(() => releaseStyle?.());
 
 		createEffect(() => {
+			let active = true;
 			const content = props.content;
 			const center = props.center;
 			const source = content
@@ -101,6 +102,7 @@ const math = () => (props: { content?: string; center?: boolean }) => {
 			element.textContent = source;
 
 			onCleanup(() => {
+				active = false;
 				element.textContent = "";
 			});
 
@@ -108,12 +110,25 @@ const math = () => (props: { content?: string; center?: boolean }) => {
 			if (!content || element.ownerDocument.compatMode !== "CSS1Compat") return;
 			releaseStyle ??= acquireMathStyle(element.ownerDocument);
 
+			const renderMath = (renderer: Awaited<ReturnType<typeof loadKatex>>) => {
+				if (!active) return;
+				try {
+					renderer.render(content, element, {
+						throwOnError: false,
+						strict: false,
+						displayMode: center,
+					});
+				} catch {
+					element.textContent = source;
+				}
+			};
 			try {
-				loadKatex().render(content, element, {
-					throwOnError: false,
-					strict: false,
-					displayMode: center,
-				});
+				const renderer = loadKatex();
+				if (renderer instanceof Promise)
+					void renderer.then(renderMath, () => {
+						if (active) element.textContent = source;
+					});
+				else renderMath(renderer);
 			} catch {
 				element.textContent = source;
 			}

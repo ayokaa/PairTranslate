@@ -26,7 +26,7 @@ function extractSectionPair(section: DOMSection): SectionTextPair {
 
 export interface FullPageBatch {
 	sections: () => SectionTextPair[];
-	takeCached: () => TranslationResponse<string[]> | undefined;
+	takeCached: () => TranslationResponse<string[]> | null | undefined;
 	settled: () => void;
 	remove: (section: DOMSection) => void;
 }
@@ -50,6 +50,7 @@ export function createFullPageBatches(
 	const misses = new Set<FullPageBatch>();
 	const controller = new AbortController();
 	let probing = false;
+	let firstBatch = true;
 
 	let cancelStep: (() => void) | undefined;
 
@@ -127,7 +128,7 @@ export function createFullPageBatches(
 		const lookupMembers = [...members];
 		const indices = new Map(members.map((member, index) => [member, index]));
 		const lookupController = new AbortController();
-		let cached: TranslationResponse<string[]> | undefined;
+		let cached: TranslationResponse<string[]> | null | undefined;
 		const [sections, setSections] = createSignal(members);
 		const batch: FullPageBatch = {
 			sections,
@@ -162,7 +163,7 @@ export function createFullPageBatches(
 			members: lookupMembers,
 			indices,
 			signal: AbortSignal.any([controller.signal, lookupController.signal]),
-			serve(response: TranslationResponse<string[]>) {
+			serve(response: TranslationResponse<string[]> | null) {
 				cached = response;
 			},
 		};
@@ -176,14 +177,16 @@ export function createFullPageBatches(
 	// toggle the progress indicator, and is not hidden behind a slow miss.
 	function lookAhead(lookup: NonNullable<typeof probe>) {
 		const round: ReturnType<typeof createBatch>[] = [];
-		// A round is as wide as the model's own request concurrency, which also
-		// bounds the DOM reads of one task when sections are being skipped.
-		for (let i = 0; i < currentLimits.requestConcurrency; i++) {
+		// Serve the first available batch without waiting for a whole lookup
+		// round. Later rounds use the model's own concurrency for throughput.
+		const width = firstBatch ? 1 : currentLimits.requestConcurrency;
+		for (let i = 0; i < width; i++) {
 			const members = readBatch();
 			if (members.length) round.push(createBatch(members));
 			else if (!pending.size && !carry) break;
 		}
 		if (!round.length) return;
+		firstBatch = false;
 		probing = true;
 		void Promise.all(
 			round.map(async ({ members, signal }) => {
@@ -206,6 +209,7 @@ export function createFullPageBatches(
 					// Every member was removed while the lookup was in flight.
 					if (!remaining.length) return;
 					if (!response) {
+						serve(null);
 						misses.add(batch);
 						return;
 					}

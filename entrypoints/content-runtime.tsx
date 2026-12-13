@@ -63,8 +63,9 @@ export default defineUnlistedScript(() => {
 			dispose = mountOverlay(
 				() => (
 					<App
+						initialSettings={options.settings}
+						initialTranslationState={options.translated}
 						onReady={ready}
-						onTranslationStateChange={options.onTranslationStateChange}
 					/>
 				),
 				{ onError: reject, signal: options.signal },

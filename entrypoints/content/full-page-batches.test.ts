@@ -82,7 +82,7 @@ test("disposing during a cache probe cancels it and discards its late response",
 	expect(published).toHaveLength(1);
 });
 
-test("a round of lookups is as wide as the request concurrency and mounts its hits together", async () => {
+test("the first hit publishes alone and later rounds use the full request concurrency", async () => {
 	const texts = ["a", "b", "c", "d", "e"];
 	const updates: string[][] = [];
 	let mounted: string[] = [];
@@ -116,7 +116,7 @@ test("a round of lookups is as wide as the request concurrency and mounts its hi
 	try {
 		await done.promise;
 		expect(widest).toBe(2);
-		expect(updates).toEqual([["a", "b"], ["c", "d"], ["e"]]);
+		expect(updates).toEqual([["a"], ["b", "c"], ["d", "e"]]);
 	} finally {
 		stop();
 	}
