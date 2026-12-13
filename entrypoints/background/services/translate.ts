@@ -13,7 +13,10 @@ import {
 } from "~/utils/flow-control/model-queue";
 import { computeCacheKey } from "~/utils/hasher";
 import { areLanguagesSame } from "~/utils/language";
-import { detectSourceLanguage } from "~/utils/language-detection";
+import {
+	createLanguageDetectionCache,
+	sourceLanguageSample,
+} from "~/utils/language-detection";
 import type {
 	ChatRequest,
 	ClientConfig,
@@ -64,7 +67,6 @@ import {
 } from "~/utils/translate";
 import {
 	createTranslationResponse,
-	getIdenticalTranslationSkipped,
 	shouldSkipSameLanguage,
 	skippedForPayload,
 	type TranslationResponse,
@@ -75,6 +77,7 @@ import {
 	recordTranslationStats,
 } from "~/utils/translation-stats";
 import type { TranslateContext } from "~/utils/types";
+import { mergeTranslationResults } from "./translation-results";
 
 const SINGLE_TEXT_SERVICES = new Set(["deeplx", "browser"]);
 
@@ -251,14 +254,23 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		if (settings.debug.disableCache) {
 			return undefined;
 		}
-		return resultCache.get(key);
+		try {
+			return await resultCache.get(key);
+		} catch (error) {
+			console.debug("Translation cache read failed", error);
+			return undefined;
+		}
 	};
 
 	const setCacheEntry = async (key: ArrayBuffer, value: CachedValue) => {
 		if (settings.debug.disableCache) {
 			return;
 		}
-		await resultCache.set(key, value);
+		try {
+			await resultCache.set(key, value);
+		} catch (error) {
+			console.debug("Translation cache write failed", error);
+		}
 	};
 
 	const setCacheEntries = async (
@@ -267,13 +279,19 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		if (settings.debug.disableCache || entries.length === 0) {
 			return;
 		}
-		if (typeof resultCache.setMany === "function") {
+		try {
 			await resultCache.setMany(entries);
-			return;
+		} catch (error) {
+			console.debug("Translation cache write failed", error);
 		}
-		await Promise.all(
-			entries.map((entry) => resultCache.set(entry.key, entry.value)),
-		);
+	};
+	const deleteCacheEntry = async (key: ArrayBuffer) => {
+		if (settings.debug.disableCache) return;
+		try {
+			await resultCache.del(key);
+		} catch (error) {
+			console.debug("Translation cache deletion failed", error);
+		}
 	};
 
 	const applyDebugLatency = async () => {
@@ -1001,6 +1019,21 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 	 * skip=true so the caller can short-circuit. Summaries are exempt:
 	 * the same language can still be summarized.
 	 */
+	const resolveRequestTarget = (options: TranslateOptions) => {
+		if (!options.promptId)
+			throw createTranslateError(
+				TranslateErrorType.INVALID_PROMPT,
+				"Prompt ID is required",
+			);
+		const target = resolveTarget(options.modelId, options.thinkingBudget);
+		return {
+			target,
+			compiled: target.kind === "llm" ? getPrompt(options.promptId) : undefined,
+		};
+	};
+	const languageCache = createLanguageDetectionCache(
+		() => settings.queue.cacheSize,
+	);
 	const resolveAutoSrcLang = async (
 		text: string,
 		srcLang: string,
@@ -1008,7 +1041,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		promptId: string,
 	): Promise<{ srcLang: string; skip: boolean }> => {
 		if (srcLang !== "auto") return { srcLang, skip: false };
-		const detected = await detectSourceLanguage(text);
+		const detected = await languageCache.detect(text);
 		if (!detected) return { srcLang: "auto", skip: false };
 		if (
 			shouldSkipSameLanguage(promptId) &&
@@ -1071,16 +1104,9 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 	): Promise<PreparedUnary> => {
 		const modelId = options.modelId;
 		const promptId = options.promptId;
-		if (!promptId) {
-			throw createTranslateError(
-				TranslateErrorType.INVALID_PROMPT,
-				"Prompt ID is required",
-			);
-		}
-		const target = resolveTarget(modelId, options.thinkingBudget);
+		const { target, compiled } = resolveRequestTarget(options);
 		const payload = text ?? "";
 		const expectsArray = Array.isArray(payload);
-		const compiled = target.kind === "llm" ? getPrompt(promptId) : undefined;
 		const payloadArray = Array.isArray(payload) ? payload : undefined;
 		const supportsThinCache =
 			Boolean(options.thinCache) &&
@@ -1097,12 +1123,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			// carries hundreds of characters of signal and was right every time.
 			// The detector is local and costs ~0.3ms for 500 characters, which is
 			// noise next to an LLM round trip, so this is free.
-			const sample = Array.isArray(payload)
-				? payload
-						.filter((entry) => entry.length > 0)
-						.join(" ")
-						.slice(0, 512)
-				: payload;
+			const sample = sourceLanguageSample(payload);
 			if (typeof sample === "string" && sample.length > 0) {
 				const resolved = await resolveAutoSrcLang(
 					sample,
@@ -1160,12 +1181,19 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			};
 			thinCacheState = cacheState;
 			if (options.cleanCache) {
-				await Promise.all(entryKeys.map((key) => resultCache.del(key)));
+				await Promise.all(entryKeys.map(deleteCacheEntry));
 				cacheState.missing = payloadArray.map((_, index) => index);
 			} else {
-				const cachedEntries = settings.debug.disableCache
-					? entryKeys.map(() => undefined)
-					: await resultCache.getMany(entryKeys);
+				let cachedEntries: (CachedValue | undefined)[];
+				try {
+					cachedEntries = settings.debug.disableCache
+						? entryKeys.map(() => undefined)
+						: await resultCache.getMany(entryKeys);
+				} catch (error) {
+					console.debug("Translation cache read failed", error);
+					cachedEntries = entryKeys.map(() => undefined);
+				}
+
 				let hitEntries = 0;
 				let hitChars = 0;
 				cachedEntries.forEach((entry, index) => {
@@ -1195,7 +1223,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				options.dstLang,
 				target.kind === "llm" ? target.thinkingBudget : undefined,
 			);
-			if (options.cleanCache) await resultCache.del(cacheKey);
+			if (options.cleanCache) await deleteCacheEntry(cacheKey);
 			else cached = await getCacheEntry(cacheKey);
 		}
 
@@ -1584,85 +1612,6 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		);
 	};
 
-	const mergePartialThinCacheFallback = (
-		payloadArray: string[],
-		thinCacheState: ThinCacheState,
-		fallbackResp: TranslationResponse<unknown>,
-		promptId: string,
-	): TranslationResponse<unknown> => {
-		const mergedOutput = thinCacheState.values.slice();
-		const fallbackOutputs = Array.isArray(fallbackResp.output)
-			? fallbackResp.output
-			: [fallbackResp.output];
-		const fallbackSkipped = Array.isArray(fallbackResp.skipped)
-			? fallbackResp.skipped
-			: thinCacheState.missing.map(() => fallbackResp.skipped === true);
-		let mergedErrors: (string | undefined)[] | undefined;
-		const setItemError = (origIndex: number, message: string) => {
-			mergedErrors ??= new Array<string | undefined>(payloadArray.length).fill(
-				undefined,
-			);
-			mergedErrors[origIndex] = message;
-		};
-
-		thinCacheState.missing.forEach((origIndex, pos) => {
-			const itemError = fallbackResp.errors?.[pos];
-			if (itemError) {
-				mergedOutput[origIndex] = "";
-				setItemError(origIndex, itemError);
-				return;
-			}
-			if (fallbackOutputs[pos] === undefined) {
-				mergedOutput[origIndex] = "";
-				setItemError(
-					origIndex,
-					`Expected ${thinCacheState.missing.length} translations, but got ${fallbackOutputs.length}`,
-				);
-				return;
-			}
-			mergedOutput[origIndex] = String(fallbackOutputs[pos]);
-		});
-
-		const defaultSkipped = getIdenticalTranslationSkipped(
-			payloadArray,
-			mergedOutput,
-			promptId,
-			mergedErrors,
-		);
-		const mergedSkipped = Array.isArray(defaultSkipped)
-			? defaultSkipped.slice()
-			: payloadArray.map(() => defaultSkipped === true);
-		thinCacheState.missing.forEach((origIndex, pos) => {
-			if (mergedErrors?.[origIndex]) {
-				mergedSkipped[origIndex] = false;
-			} else if (fallbackSkipped[pos] !== undefined) {
-				mergedSkipped[origIndex] = fallbackSkipped[pos] === true;
-			}
-		});
-
-		return createTranslationResponse(payloadArray, mergedOutput, promptId, {
-			reasoning: fallbackResp.reasoning,
-			skipped: mergedSkipped,
-			errors: mergedErrors,
-		});
-	};
-
-	const errorMessageFromUnknown = (error: unknown): string => {
-		if (
-			typeof error === "object" &&
-			error !== null &&
-			"message" in error &&
-			typeof (error as { message?: unknown }).message === "string" &&
-			(error as { message: string }).message.trim()
-		) {
-			return (error as { message: string }).message;
-		}
-		if (error instanceof Error && error.message) {
-			return error.message;
-		}
-		return "Translation failed";
-	};
-
 	const runFallbackUnary = async (
 		ctx: TranslateContext,
 		primaryOptions: TranslateOptions,
@@ -1719,12 +1668,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			if (prepared && !prepared.skip && prepared.effectiveSrcLang !== "auto") {
 				resolvedBatchSrcLang = prepared.effectiveSrcLang;
 			} else {
-				const sample = Array.isArray(payload)
-					? payload
-							.filter((entry) => entry.length > 0)
-							.join(" ")
-							.slice(0, 512)
-					: payload;
+				const sample = sourceLanguageSample(payload);
 				if (typeof sample === "string" && sample.length > 0) {
 					const detected = await resolveAutoSrcLang(
 						sample,
@@ -1754,11 +1698,16 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			fallbackResp: TranslationResponse<unknown>,
 		): TranslationResponse<unknown> =>
 			partialPrimaryThin?.payloadArray && partialPrimaryThin.thinCacheState
-				? mergePartialThinCacheFallback(
+				? mergeTranslationResults(
 						partialPrimaryThin.payloadArray,
-						partialPrimaryThin.thinCacheState,
-						fallbackResp,
 						primaryOptions.promptId,
+						partialPrimaryThin.thinCacheState.values,
+						[
+							{
+								indices: partialPrimaryThin.thinCacheState.missing,
+								response: fallbackResp,
+							},
+						],
 					)
 				: fallbackResp;
 
@@ -1866,98 +1815,23 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			throw firstFailure?.reason;
 		}
 
-		const mergedOutput: (string | undefined)[] = fallbackPrepared.thinCacheState
-			? fallbackPrepared.thinCacheState.values.slice()
-			: new Array<string | undefined>(targetTexts.length).fill(undefined);
-		const explicitSkipped = new Array<boolean | undefined>(
-			targetTexts.length,
-		).fill(undefined);
-		let mergedErrors: (string | undefined)[] | undefined;
-		const setMergedError = (origIndex: number, message: string) => {
-			mergedErrors ??= new Array<string | undefined>(targetTexts.length).fill(
-				undefined,
-			);
-			mergedErrors[origIndex] = message;
-		};
-		const reasoningParts: string[] = [];
-
-		settled.forEach((entry, groupIdx) => {
-			const group = groups[groupIdx];
-			if (entry.status === "rejected") {
-				const message = errorMessageFromUnknown(entry.reason);
-				for (const origIndex of group) {
-					mergedOutput[origIndex] = "";
-					setMergedError(origIndex, message);
-				}
-				return;
-			}
-			const { resp } = entry.value;
-			const subOutputs = Array.isArray(resp.output)
-				? resp.output
-				: [resp.output];
-			const subSkipped = Array.isArray(resp.skipped)
-				? resp.skipped
-				: group.map(() => resp.skipped === true);
-			group.forEach((origIndex, pos) => {
-				const itemError = resp.errors?.[pos];
-				if (itemError) {
-					mergedOutput[origIndex] = "";
-					setMergedError(origIndex, itemError);
-					return;
-				}
-				if (subOutputs[pos] === undefined) {
-					mergedOutput[origIndex] = "";
-					setMergedError(
-						origIndex,
-						`Expected ${group.length} translations, but got ${subOutputs.length}`,
-					);
-					return;
-				}
-				mergedOutput[origIndex] = String(subOutputs[pos]);
-				explicitSkipped[origIndex] = subSkipped[pos] === true;
-			});
-			if (resp.reasoning) {
-				reasoningParts.push(resp.reasoning);
-			}
-		});
-
-		const finalOutput = mergedOutput.map((value) => value ?? "");
-		const finalReasoning =
-			reasoningParts.length > 0 ? reasoningParts.join("\n\n") : undefined;
-		const defaultSkipped = getIdenticalTranslationSkipped(
+		const mergedResponse = mergeTranslationResults(
 			targetTexts,
-			finalOutput,
 			effectiveFallbackOptions.promptId,
-			mergedErrors,
+			fallbackPrepared.thinCacheState?.values ??
+				new Array<string | undefined>(targetTexts.length).fill(undefined),
+			settled.map((entry, index) =>
+				entry.status === "fulfilled"
+					? { indices: groups[index], response: entry.value.resp }
+					: { indices: groups[index], error: entry.reason },
+			),
 		);
-		const finalSkipped = Array.isArray(defaultSkipped)
-			? defaultSkipped.slice()
-			: targetTexts.map(() => defaultSkipped === true);
-		explicitSkipped.forEach((flag, index) => {
-			if (mergedErrors?.[index]) {
-				finalSkipped[index] = false;
-			} else if (flag !== undefined) {
-				finalSkipped[index] = flag;
-			}
-		});
-
-		if (!useThinCache && !mergedErrors && fallbackPrepared.cacheKey) {
+		if (!useThinCache && !mergedResponse.errors && fallbackPrepared.cacheKey) {
 			await setCacheEntry(fallbackPrepared.cacheKey, {
-				output: finalOutput,
-				reasoning: finalReasoning,
+				output: mergedResponse.output,
+				reasoning: mergedResponse.reasoning,
 			});
 		}
-
-		const mergedResponse = createTranslationResponse(
-			targetTexts,
-			finalOutput,
-			effectiveFallbackOptions.promptId,
-			{
-				reasoning: finalReasoning,
-				skipped: finalSkipped,
-				errors: mergedErrors,
-			},
-		);
 		return wrapResult(mergedResponse);
 	};
 
@@ -2003,7 +1877,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			target.kind === "llm" ? target.thinkingBudget : undefined,
 		);
 		if (options.cleanCache) {
-			await resultCache.del(cacheKey);
+			await deleteCacheEntry(cacheKey);
 		} else {
 			const cached = await getCacheEntry(cacheKey);
 			const cachedValue = cached?.output;
@@ -2115,20 +1989,33 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		) {
 			// A miss must never generate a translation without its page context.
 			// Partial hits are counted by unary() when that batch is translated.
-			if (options.cleanCache) return null;
-			if (
-				!tryResolveTarget(options.modelId, options.thinkingBudget) &&
-				resolveFallbackOptions(options)
-			) {
-				return null;
+			const requestOptions = tryResolveTarget(
+				options.modelId,
+				options.thinkingBudget,
+			)
+				? options
+				: (resolveFallbackOptions(options) ?? options);
+			if (requestOptions.cleanCache || settings.debug.disableCache) {
+				resolveRequestTarget(requestOptions);
+				if (requestOptions.srcLang !== "auto") return null;
+				const payload = text ?? "";
+				const language = await resolveAutoSrcLang(
+					sourceLanguageSample(payload),
+					requestOptions.srcLang,
+					requestOptions.dstLang,
+					requestOptions.promptId,
+				);
+				return language.skip
+					? skippedUnaryResponse(payload, requestOptions.promptId)
+					: null;
 			}
-			const prepared = await prepareUnary(ctx, options, text, {
+			const prepared = await prepareUnary(ctx, requestOptions, text, {
 				recordHits: false,
 			});
 			if (prepared.skip) {
-				return skippedUnaryResponse(prepared.payload, options.promptId);
+				return skippedUnaryResponse(prepared.payload, requestOptions.promptId);
 			}
-			const served = await cachedUnaryResponse(options, prepared);
+			const served = await cachedUnaryResponse(requestOptions, prepared);
 			if (served && prepared.thinCacheState) {
 				recordTranslationStats({
 					cacheHits: prepared.thinCacheState.values.length,
@@ -2203,9 +2090,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			return (async function* () {
 				let detectedSrcLang: string | undefined;
 				if (options.srcLang === "auto") {
-					const sample = Array.isArray(payload)
-						? (payload.find((entry) => entry.length > 0) ?? "")
-						: payload;
+					const sample = sourceLanguageSample(payload, true);
 					if (typeof sample === "string" && sample.length > 0) {
 						const resolved = await resolveAutoSrcLang(
 							sample,
@@ -2280,6 +2165,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			})();
 		},
 		async clearCache() {
+			languageCache.clear();
 			await resultCache.clear();
 		},
 		async cacheStats() {

@@ -6,6 +6,7 @@ import { migrateSettings } from "./migration";
 import {
 	applySettingsPatches,
 	assignSettingsIds,
+	diffSettings,
 	type SettingsPatch,
 } from "./patch";
 
@@ -56,8 +57,7 @@ export const initializeStoredSettings = () =>
 export const readStoredSettings = () =>
 	serialize(async () => {
 		const { source, settings } = await load();
-		if (JSON.stringify(source) !== JSON.stringify(settings))
-			await write(settings);
+		if (diffSettings(source, settings).length) await write(settings);
 		return settings;
 	});
 

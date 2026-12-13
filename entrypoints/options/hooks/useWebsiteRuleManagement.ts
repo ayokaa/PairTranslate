@@ -8,10 +8,10 @@ import type { SettingsPath } from "~/utils/settings/patch";
 export interface UseWebsiteRuleManagementReturn {
 	rules: Accessor<[number, WebsiteRuleSettings][]>;
 	showModal: Accessor<boolean>;
-	editingRule: Accessor<[number, WebsiteRuleSettings] | undefined>;
+	editingRule: Accessor<[string, WebsiteRuleSettings] | undefined>;
 	handleAddRule: () => void;
-	handleEditRule: (index: number) => void;
-	handleDeleteRule: (index: number) => void;
+	handleEditRule: (id: string) => void;
+	handleDeleteRule: (id: string) => void;
 	handleSaveRule: (config: WebsiteRuleSettings) => Promise<void>;
 	handleCloseModal: () => void;
 }
@@ -21,7 +21,7 @@ export function useWebsiteRuleManagement(
 	setRules: (
 		updater: (data: WebsiteRuleSettings[]) => WebsiteRuleSettings[],
 	) => void,
-	patchRule?: (
+	patchRule: (
 		path: SettingsPath,
 		before: unknown,
 		after: unknown,
@@ -29,7 +29,7 @@ export function useWebsiteRuleManagement(
 ): UseWebsiteRuleManagementReturn {
 	const [showModal, setShowModal] = createSignal(false);
 	const [editingRule, setEditingRule] = createSignal<
-		[number, WebsiteRuleSettings] | undefined
+		[string, WebsiteRuleSettings] | undefined
 	>();
 	const [rules, setRulesList] = createSignal<[number, WebsiteRuleSettings][]>(
 		[],
@@ -46,38 +46,24 @@ export function useWebsiteRuleManagement(
 		setShowModal(true);
 	};
 
-	const handleEditRule = (index: number) => {
+	const handleEditRule = (id: string) => {
 		const rulesData = getRules();
-		const rule = rulesData[index];
+		const rule = rulesData.find((rule) => rule.id === id);
 		if (rule) {
-			setEditingRule([index, structuredClone(unwrap(rule))]);
+			setEditingRule([id, structuredClone(unwrap(rule))]);
 			setShowModal(true);
 		}
 	};
 
-	const handleDeleteRule = (index: number) => {
-		setRules((data) => {
-			const newData = [...data];
-			newData.splice(index, 1);
-			return newData;
-		});
+	const handleDeleteRule = (id: string) => {
+		setRules((data) => data.filter((rule) => rule.id !== id));
 	};
 
 	const handleSaveRule = async (config: WebsiteRuleSettings) => {
 		const e = editingRule();
 		if (e) {
-			const [index, before] = e;
-			if (patchRule && before.id) {
-				await patchRule(["websiteRules", { id: before.id }], before, config);
-				return;
-			}
-			await Promise.resolve(
-				setRules((data) => {
-					const newData = [...data];
-					newData[index] = config;
-					return newData;
-				}),
-			);
+			const [id, before] = e;
+			await patchRule(["websiteRules", { id }], before, config);
 		} else {
 			await Promise.resolve(setRules((data) => [...data, config]));
 		}

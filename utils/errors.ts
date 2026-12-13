@@ -33,6 +33,17 @@ export const createTranslateError = (
 	details,
 });
 
+export const isTranslationConfigurationError = (
+	error: unknown,
+): error is TranslateError =>
+	typeof error === "object" &&
+	error !== null &&
+	"type" in error &&
+	"message" in error &&
+	typeof error.message === "string" &&
+	(error.type === TranslateErrorType.INVALID_PROMPT ||
+		error.type === TranslateErrorType.MODEL_NOT_FOUND);
+
 /** Whether a failed request was refused by the service's rate limit. */
 export const isRateLimitError = (error: unknown): boolean =>
 	typeof error === "object" &&

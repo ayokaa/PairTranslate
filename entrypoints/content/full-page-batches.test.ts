@@ -82,6 +82,31 @@ test("disposing during a cache probe cancels it and discards its late response",
 	expect(published).toHaveLength(1);
 });
 
+test("configuration errors are published without entering a model slot", async () => {
+	const ready = Promise.withResolvers<FullPageBatch>();
+	let queue!: ReturnType<typeof createFullPageBatches>;
+	const stop = createRoot((dispose) => {
+		queue = createFullPageBatches(
+			limits,
+			(batch) => ready.resolve(batch),
+			() => {},
+			async () => {
+				throw { type: "INVALID_PROMPT", message: "synthetic invalid prompt" };
+			},
+		);
+		queue.add(section("source"));
+		return dispose;
+	});
+	try {
+		expect((await ready.promise).takeCached()?.errors).toEqual([
+			"synthetic invalid prompt",
+		]);
+		expect(queue.stats().running).toBe(0);
+	} finally {
+		stop();
+	}
+});
+
 test("the first hit publishes alone and later rounds use the full request concurrency", async () => {
 	const texts = ["a", "b", "c", "d", "e"];
 	const updates: string[][] = [];

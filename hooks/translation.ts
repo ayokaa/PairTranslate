@@ -10,6 +10,7 @@ import { createStore } from "solid-js/store";
 import {
 	convertGenericError,
 	createTranslateError,
+	isTranslationConfigurationError,
 	type TranslateError,
 	TranslateErrorType,
 } from "~/utils/errors";
@@ -272,6 +273,8 @@ export function createBatchTranslation(
 		const cached = cleanCache ? undefined : options.takeCached?.();
 		const beforeTranslate = options.beforeTranslate;
 		const cacheEnabled = options.cacheEnabled?.() ?? true;
+		const languagePreflight =
+			requestOptions.srcLang === "auto" && (cleanCache || !cacheEnabled);
 		const requestScope = options.requestScope?.();
 		if (cached) {
 			applyResponse(cached, texts);
@@ -295,7 +298,12 @@ export function createBatchTranslation(
 					setAllSkipped(texts.length);
 					return;
 				}
-				if (beforeTranslate && !cleanCache && cacheEnabled && cached !== null) {
+				if (
+					beforeTranslate &&
+					(cleanCache ||
+						languagePreflight ||
+						(!cleanCache && cacheEnabled && cached !== null))
+				) {
 					let cached: TranslationResponse<string[]> | null = null;
 					try {
 						cached = await window.rpc.cachedUnary(
@@ -304,11 +312,18 @@ export function createBatchTranslation(
 							texts,
 							abortController.signal,
 						);
-					} catch {
+					} catch (error) {
+						if (isTranslationConfigurationError(error)) throw error;
 						// A failed cache preflight must still allow normal translation.
 					}
 					if (abortController.signal.aborted) return;
-					if (cached) {
+					const allSkipped =
+						cached &&
+						(Array.isArray(cached.skipped)
+							? cached.skipped.length === texts.length &&
+								cached.skipped.every(Boolean)
+							: cached.skipped === true);
+					if (cached && ((!cleanCache && cacheEnabled) || allSkipped)) {
 						applyResponse(cached, texts);
 						return;
 					}

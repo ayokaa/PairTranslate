@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Merge cached items and fallback sub-batches by their original positions, reuse source-language detection and model selection, and keep successful translations available when cache storage fails. When the primary model cannot be resolved, validate the backup prompt and serve its cached results before preparing page context.
+
 - Load only the selected settings section, add localized search that focuses the requested control, and retain navigation history and Prompt deep links. Read cache details on demand, refresh after clearing, and protect unsaved editors when changing sections.
 
 - Put current-page translation and restoration on the popup home screen, separate the extension switch from site automation, and stream actual page status while the popup is open. Fit text input, submission, results and copying in the standalone window, with history loaded on demand and wide screens arranged side by side.

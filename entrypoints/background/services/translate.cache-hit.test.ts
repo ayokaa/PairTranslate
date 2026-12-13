@@ -41,18 +41,34 @@ const keyOf = (key: ArrayBuffer) =>
 		.map((byte) => byte.toString(16).padStart(2, "0"))
 		.join("");
 
-const cacheCalls = { get: 0 };
+const cacheCalls = { get: 0, getMany: 0, del: 0 };
+let failReads = false;
+let failWrites = false;
+let failDeletes = false;
 const fakeCache = {
-	getMany: async (keys: ArrayBuffer[]) =>
-		keys.map((key) => entries.get(keyOf(key))),
+	getMany: async (keys: ArrayBuffer[]) => {
+		cacheCalls.getMany++;
+		if (failReads) throw new Error("Synthetic cache read failure");
+		return keys.map((key) => entries.get(keyOf(key)));
+	},
 	get: async (key: ArrayBuffer) => {
 		cacheCalls.get++;
+		if (failReads) throw new Error("Synthetic cache read failure");
 		return entries.get(keyOf(key));
 	},
 	set: async (key: ArrayBuffer, value: CacheEntry) => {
+		if (failWrites) throw new Error("Synthetic cache write failure");
 		entries.set(keyOf(key), value);
 	},
+	setMany: async (
+		values: readonly { key: ArrayBuffer; value: CacheEntry }[],
+	) => {
+		if (failWrites) throw new Error("Synthetic cache write failure");
+		for (const { key, value } of values) entries.set(keyOf(key), value);
+	},
 	del: async (key: ArrayBuffer) => {
+		cacheCalls.del++;
+		if (failDeletes) throw new Error("Synthetic cache deletion failure");
 		entries.delete(keyOf(key));
 	},
 	clear: async () => entries.clear(),
@@ -178,8 +194,13 @@ const options = (overrides: Partial<{ cleanCache: boolean }> = {}) => ({
 });
 
 beforeEach(async () => {
+	failReads = false;
+	failWrites = false;
+	failDeletes = false;
 	enqueued.length = 0;
 	cacheCalls.get = 0;
+	cacheCalls.getMany = 0;
+	cacheCalls.del = 0;
 	statDeltas.length = 0;
 	await fakeCache.clear();
 	settings = buildSettings();
@@ -226,6 +247,29 @@ test("cache-only reads respect disabled caching and forced retranslation", async
 	settings.debug.disableCache = true;
 	expect(await cachedUnary(ctx, options(), segments)).toBeNull();
 	expect(enqueued).toEqual([]);
+});
+
+test("disabled and forced automatic-language preflights skip without touching stored translations", async () => {
+	await seed(segments);
+	const original = [...entries.entries()];
+	const english = Array.from(
+		{ length: 8 },
+		(_, index) =>
+			`Article ${index} contains a short paragraph for the translation benchmark.`,
+	);
+	for (const cleanCache of [false, true]) {
+		settings.debug.disableCache = !cleanCache;
+		const response = await cachedUnary(
+			ctx,
+			{ ...options(), srcLang: "auto", dstLang: "en", cleanCache },
+			english,
+		);
+		expect(response?.skipped).toEqual(segments.map(() => true));
+		expect([...entries.entries()]).toEqual(original);
+	}
+	expect(enqueued).toEqual([]);
+	expect(statDeltas).toEqual([]);
+	expect(cacheCalls).toEqual({ get: 0, getMany: 0, del: 0 });
 });
 
 test("a fully cached batch never enters the model queue", async () => {
@@ -290,3 +334,54 @@ test("a whole-batch cache hit is served without the queue too", async () => {
 	expect(response.reasoning).toBe("thought");
 	expect(enqueued).toEqual([]);
 });
+
+test("a cache written during context preparation is reused by the formal request", async () => {
+	expect(await cachedUnary(ctx, options(), segments)).toBeNull();
+	await seed(segments);
+	const response = await unary(ctx, options(), segments);
+	expect(response.output).toEqual(segments.map(cached));
+	expect(cacheCalls.getMany).toBe(2);
+	expect(enqueued).toEqual([]);
+	expect(statDeltas).toEqual([
+		{ cacheHits: segments.length, chars: segments.join("").length },
+	]);
+});
+
+for (const thinCache of [true, false]) {
+	const kind = thinCache ? "segment" : "whole-batch";
+	test(`a ${kind} cache read failure still translates every source once`, async () => {
+		failReads = true;
+		const requestOptions = { ...options(), thinCache };
+		expect(await cachedUnary(ctx, requestOptions, segments)).toBeNull();
+		const response = await unary(ctx, requestOptions, segments);
+		expect(response.output).toEqual(segments.map(fresh));
+		expect(response.errors).toBeUndefined();
+		expect(enqueued).toEqual(["unary"]);
+		expect(
+			statDeltas.reduce((sum, delta) => sum + (delta.cacheHits ?? 0), 0),
+		).toBe(0);
+	});
+
+	test(`a ${kind} cache write failure preserves successful output without retrying the model`, async () => {
+		failWrites = true;
+		const response = await unary(ctx, { ...options(), thinCache }, segments);
+		expect(response.output).toEqual(segments.map(fresh));
+		expect(response.errors).toBeUndefined();
+		expect(enqueued).toEqual(["unary"]);
+		expect(entries.size).toBe(0);
+	});
+	test(`a ${kind} cache deletion failure cannot block forced retranslation`, async () => {
+		failDeletes = true;
+		const response = await unary(
+			ctx,
+			{ ...options({ cleanCache: true }), thinCache },
+			segments,
+		);
+		expect(response.output).toEqual(segments.map(fresh));
+		expect(response.errors).toBeUndefined();
+		expect(enqueued).toEqual(["unary"]);
+		const again = await unary(ctx, { ...options(), thinCache }, segments);
+		expect(again.output).toEqual(segments.map(fresh));
+		expect(enqueued).toEqual(["unary"]);
+	});
+}

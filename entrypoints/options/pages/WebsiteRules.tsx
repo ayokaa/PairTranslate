@@ -207,7 +207,9 @@ export default (props: { navId: string }) => {
 														size="sm"
 														class="join-item tooltip"
 														data-tip={t("common.edit")}
-														onClick={() => handleEditRule(index)}
+														onClick={() => {
+															if (rule.id) handleEditRule(rule.id);
+														}}
 													>
 														<Pencil size={16} />
 													</Button>
@@ -216,7 +218,9 @@ export default (props: { navId: string }) => {
 														class="join-item tooltip"
 														data-tip={t("common.delete")}
 														aria-label={t("common.delete")}
-														onClick={() => handleDeleteRule(index)}
+														onClick={() => {
+															if (rule.id) handleDeleteRule(rule.id);
+														}}
 													>
 														<Trash2 size={16} />
 													</DangerButton>

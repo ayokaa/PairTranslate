@@ -191,6 +191,16 @@ test("migration failure retains the original payload and records an error", asyn
 	expect(stored[STORAGE_KEYS.settingsMigrationError]).toBeDefined();
 });
 
+test("reordered storage object keys do not turn ordinary reads into writes", async () => {
+	const current = value();
+	stored[STORAGE_KEYS.settings] = Object.fromEntries(
+		Object.entries(current).reverse(),
+	);
+	const before = writes;
+	expect(await readStoredSettings()).toEqual(current);
+	expect(writes).toBe(before);
+});
+
 test("reordering rejects duplicate ids before a malformed collection can persist", () => {
 	const settings = assignSettingsIds(generateDefaultSettings());
 	expect(() =>

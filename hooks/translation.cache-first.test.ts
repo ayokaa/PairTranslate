@@ -108,6 +108,42 @@ test("a failed cache preflight continues through ordinary translation", async ()
 	expect(unary).toHaveBeenCalledTimes(1);
 });
 
+test("automatic same-language checks avoid context generation when result caching is disabled", async () => {
+	cachedUnary.mockResolvedValue({
+		output: ["Original paragraph"],
+		skipped: [true],
+	});
+	unary.mockResolvedValue({ output: ["Original paragraph"], skipped: [true] });
+	const prepare = mock(async () => {});
+	const [, retry] = start(prepare, {
+		srcLang: () => "auto",
+		dstLang: () => "en",
+		cacheEnabled: () => false,
+	});
+	await flush();
+	await flush();
+	expect(prepare).not.toHaveBeenCalled();
+	expect(unary).not.toHaveBeenCalled();
+	retry();
+	await flush();
+	await flush();
+	expect(prepare).not.toHaveBeenCalled();
+	expect(unary).not.toHaveBeenCalled();
+});
+
+test("invalid prompt preflights cannot generate context or enqueue translation", async () => {
+	cachedUnary.mockRejectedValue({
+		type: "INVALID_PROMPT",
+		message: "synthetic invalid prompt",
+	});
+	const prepare = mock(async () => {});
+	const [read] = start(prepare);
+	await flush();
+	expect(read()[0].error).toBeDefined();
+	expect(prepare).not.toHaveBeenCalled();
+	expect(unary).not.toHaveBeenCalled();
+});
+
 test("a miss waits for context and sends it with the actual translation", async () => {
 	const context = Promise.withResolvers<void>();
 	const [hint, setHint] = createSignal<string>();
@@ -187,7 +223,9 @@ test("retrying a cached batch prepares context and forces a fresh translation", 
 	retry();
 	await flush();
 	expect(prepare).toHaveBeenCalledTimes(1);
-	expect(cachedUnary).toHaveBeenCalledTimes(1);
+	expect(cachedUnary).toHaveBeenCalledTimes(2);
+	expect(cachedUnary.mock.calls[1][1]).toMatchObject({ cleanCache: true });
+	expect(unary).toHaveBeenCalledTimes(1);
 	expect(unary.mock.calls[0][1]).toMatchObject({ cleanCache: true });
 	expect(read()[0]()).toBe("fresh translation");
 });

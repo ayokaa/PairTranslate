@@ -42,10 +42,9 @@ import {
 	getSupportedThinkingBudgets,
 	resolveLLMModel,
 	resolveThinkingBudget,
-	selectLLMModelOptions,
 	selectModelSelection,
 	selectModelThinkingBudget,
-	selectServicesByType,
+	selectTranslationModelOptions,
 } from "~/utils/settings/services";
 import {
 	addSidebarHistoryEntry,
@@ -98,21 +97,7 @@ const SidebarContent = () => {
 
 	const modelOptions = createMemo<SelectOption[]>(() => {
 		trackStore(settingsCtx.settings.services);
-		const services = unwrap(settingsCtx.settings.services);
-		const traditionalServices = selectServicesByType(services, "traditional");
-
-		const options: SelectOption[] = [];
-		for (const option of selectLLMModelOptions(services)) {
-			options.push(option);
-		}
-		Object.entries(traditionalServices).forEach(([uuid, service]) => {
-			options.push({
-				value: uuid,
-				label: service.name,
-			});
-		});
-
-		return options;
+		return selectTranslationModelOptions(unwrap(settingsCtx.settings.services));
 	});
 
 	const modelNameLookup = createMemo(() => {
