@@ -7,9 +7,8 @@ const logger = createLogger(
 	"CacheStats",
 );
 
-// The statistics page and the advanced page both mount at once on the settings
-// screen, and each read is a full cursor walk over the cache. Share one
-// in-flight request so opening settings never triggers two walks.
+// Only mounted statistics and cache details read the table. Related readers
+// share an in-flight snapshot, and reopening a detail view refreshes it.
 let inflight: Promise<CacheStats | null> | null = null;
 
 // Module level so clearing the cache from the advanced page immediately
@@ -47,22 +46,18 @@ export interface CacheStatsState {
 }
 
 export const useCacheStats = (): CacheStatsState => {
+	const refresh = async () => {
+		setSharedLoading(true);
+		setSharedStats(await load());
+		setSharedLoading(false);
+	};
 	onMount(() => {
-		if (sharedLoading()) {
-			void load().then((result) => {
-				setSharedStats(result);
-				setSharedLoading(false);
-			});
-		}
+		void refresh();
 	});
 
 	return {
 		stats: sharedStats,
 		loading: sharedLoading,
-		refresh: async () => {
-			setSharedLoading(true);
-			setSharedStats(await load());
-			setSharedLoading(false);
-		},
+		refresh,
 	};
 };

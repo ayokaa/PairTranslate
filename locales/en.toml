@@ -4,6 +4,23 @@ description = "A browser extension for side-by-side translation of web pages"
 
 # Navigation
 
+[settings.navigation]
+general = "General"
+translation = "Translation"
+models = "Models and services"
+summary = "Summary and context"
+websites = "Website rules"
+prompts = "Prompts"
+performance = "Performance and cache"
+stats = "Usage statistics"
+advanced = "Advanced and about"
+openMenu = "Open navigation"
+closeMenu = "Close navigation"
+search = "Search settings"
+noResults = "No matching settings"
+discard = "Leave this section and discard unsaved edits?"
+
+
 [nav]
 basic = "Basic Settings"
 translation = "Translation Services"
@@ -260,6 +277,7 @@ cacheUsage = "Current Cache"
 cacheUsageUnavailable = "Cache statistics unavailable"
 
 [settings.translation]
+inputTargetLanguage = "Input translation language"
 title = "Translation Settings"
 concurrentRequests = "Concurrent Requests"
 concurrentRequestsDesc = "Number of simultaneous translation requests"

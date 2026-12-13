@@ -46,6 +46,8 @@ export const NumberInput: Component<NumberInputProps> = (props) => {
 				{local.icon && <span class="text-base-content/70">{local.icon}</span>}
 				<input
 					{...inputProps}
+					aria-label={local.label}
+					aria-invalid={Boolean(local.error)}
 					type="number"
 					class="grow bg-transparent text-base-content focus:outline-none"
 					min={local.min}

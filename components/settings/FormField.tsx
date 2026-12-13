@@ -21,7 +21,12 @@ export const FormField: Component<FormFieldProps> = (props) => {
 	]);
 
 	return (
-		<div class={cn("form-control w-full", local.class)} {...divProps}>
+		<div
+			class={cn("form-control w-full", local.class)}
+			data-setting-label={local.label}
+			data-setting-invalid={local.error ? "" : undefined}
+			{...divProps}
+		>
 			{local.label && (
 				<div class="label">
 					<span class="label-text font-medium">

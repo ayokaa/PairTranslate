@@ -187,6 +187,8 @@ export default (props: { navId: string }) => {
 					<div class="mt-3 flex flex-wrap items-center gap-3">
 						<select
 							class="select select-bordered w-full flex-1"
+							data-setting-label={t("settings.translation.sourceLanguage")}
+							aria-label={t("settings.translation.sourceLanguage")}
 							value={localSettings.sourceLang}
 							onChange={(e) =>
 								setLocalSettings("sourceLang", e.currentTarget.value)
@@ -203,6 +205,8 @@ export default (props: { navId: string }) => {
 						</div>
 						<select
 							class="select select-bordered w-full flex-1"
+							data-setting-label={t("settings.translation.targetLanguage")}
+							aria-label={t("settings.translation.targetLanguage")}
 							value={localSettings.targetLang}
 							onChange={(e) =>
 								setLocalSettings("targetLang", e.currentTarget.value)
@@ -303,6 +307,25 @@ export default (props: { navId: string }) => {
 					}
 					onChange={(value) => setLocalSettings("inputTranslateModel", value)}
 				/>
+				<FormField label={t("settings.translation.inputTargetLanguage")}>
+					<select
+						class="select select-bordered w-full"
+						aria-label={t("settings.translation.inputTargetLanguage")}
+						data-setting-label={t("settings.translation.inputTargetLanguage")}
+						onChange={(event) =>
+							setLocalSettings("inputTranslateLang", event.currentTarget.value)
+						}
+					>
+						{SUPPORTED_LANGUAGES.map((language) => (
+							<option
+								value={language.code}
+								selected={language.code === localSettings.inputTranslateLang}
+							>
+								{language.nativeName}
+							</option>
+						))}
+					</select>
+				</FormField>
 			</FormGrid>
 		</SettingsCard>
 	);

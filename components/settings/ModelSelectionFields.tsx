@@ -68,7 +68,7 @@ export const ModelSelectionFields = (props: ModelSelectionFieldsProps) => {
 	);
 
 	return (
-		<div class="flex flex-col gap-3">
+		<div class="flex flex-col gap-3" data-setting-group={props.label}>
 			<OptionSelect
 				label={props.label}
 				helperText={props.helperText}

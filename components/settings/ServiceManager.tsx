@@ -33,7 +33,14 @@ export const ServiceManager = <T extends ServiceSettings>(
 		<SettingsCard title={props.title} navId={props.navId}>
 			<div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-base-200 bg-base-50 px-4 py-3 text-sm text-base-content/70">
 				<div class="flex flex-wrap gap-2">{props.extraActions}</div>
-				<Button variant="primary" size="sm" onClick={props.onAddService}>
+				<Button
+					variant="primary"
+					size="sm"
+					onClick={props.onAddService}
+					data-setting-action={
+						props.navId === "llm" ? "add-llm" : "add-traditional"
+					}
+				>
 					<Plus size={16} />
 					{props.addServiceLabel}
 				</Button>

@@ -75,7 +75,12 @@ export default (props: { navId: string }) => {
 					<p class="text-sm text-base-content/70 flex-1">
 						{t("options.websiteRules.description")}
 					</p>
-					<Button variant="primary" size="sm" onClick={handleAddRule}>
+					<Button
+						variant="primary"
+						size="sm"
+						onClick={handleAddRule}
+						data-setting-action="add-rule"
+					>
 						<Plus size={16} />
 						{t("options.websiteRules.addRule")}
 					</Button>

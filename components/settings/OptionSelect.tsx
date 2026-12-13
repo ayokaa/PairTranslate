@@ -43,6 +43,8 @@ export const OptionSelect: Component<OptionSelectProps> = (props) => {
 		>
 			<select
 				{...selectProps}
+				aria-label={local.label}
+				aria-invalid={Boolean(local.error)}
 				class={cn(
 					"select select-bordered w-full",
 					local.error && "select-error",

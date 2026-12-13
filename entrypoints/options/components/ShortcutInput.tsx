@@ -143,7 +143,10 @@ export default (props: ShortcutInputProps) => {
 	});
 
 	return (
-		<div class="form-control">
+		<div
+			class="form-control"
+			data-setting-label={props.label || t("settings.basic.keyboardShortcut")}
+		>
 			<div class="flex items-center justify-between mb-2">
 				<label class="label">
 					<span class="label-text font-medium">
@@ -163,6 +166,7 @@ export default (props: ShortcutInputProps) => {
 					value={recording() ? tempShortcut() : formatShortcut(props.value)}
 					placeholder={t("settings.basic.keyboardShortcutHint")}
 					readOnly
+					aria-label={props.label || t("settings.basic.keyboardShortcut")}
 					disabled={props.disabled}
 					classList={{
 						"input-error": !!error(),

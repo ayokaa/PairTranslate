@@ -4,6 +4,22 @@ description = "一个用于网页对照翻译的浏览器扩展"
 
 # Navigation
 
+[settings.navigation]
+general = "常规"
+translation = "翻译"
+models = "模型与服务"
+summary = "摘要与语境"
+websites = "网站规则"
+prompts = "提示词"
+performance = "性能与缓存"
+stats = "使用统计"
+advanced = "高级与关于"
+openMenu = "展开导航"
+closeMenu = "关闭导航"
+search = "搜索设置"
+noResults = "没有找到对应设置"
+discard = "离开此分区并放弃尚未保存的编辑？"
+
 [nav]
 basic = "基本设置"
 translation = "翻译服务"
@@ -260,6 +276,7 @@ cacheUsage = "当前缓存"
 cacheUsageUnavailable = "无法获取缓存统计"
 
 [settings.translation]
+inputTargetLanguage = "输入框翻译语言"
 title = "翻译设置"
 concurrentRequests = "并发请求数"
 concurrentRequestsDesc = "同时翻译请求数量"

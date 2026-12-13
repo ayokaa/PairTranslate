@@ -20,7 +20,11 @@ const PromptSettings = (props: { navId: string }) => {
 			actions={<SectionResetButton onReset={handleReset} />}
 		>
 			<div class="flex justify-center">
-				<Button variant="primary" onClick={() => navigate("/prompt")}>
+				<Button
+					variant="primary"
+					onClick={() => navigate("/prompt")}
+					data-setting-action="prompt"
+				>
 					{t("settings.prompt.openManager")}
 				</Button>
 			</div>

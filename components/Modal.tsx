@@ -10,6 +10,7 @@ import {
 import { tv, type VariantProps } from "tailwind-variants";
 import { createAnimatedAppearance } from "~/hooks/animation";
 import { cn } from "~/utils/cn";
+import { t } from "~/utils/i18n";
 
 const modalVariants = tv({
 	base: "modal",
@@ -77,6 +78,7 @@ export const Modal: Component<ModalProps> = (props) => {
 					<form method="dialog">
 						<button
 							type="submit"
+							aria-label={t("common.close")}
 							class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2"
 						>
 							✕
@@ -101,7 +103,9 @@ export const Modal: Component<ModalProps> = (props) => {
 			</div>
 			{local.backdrop !== false && (
 				<form method="dialog" class="modal-backdrop">
-					<button type="submit">close</button>
+					<button type="submit" aria-label={t("common.close")}>
+						{t("common.close")}
+					</button>
 				</form>
 			)}
 		</dialog>
