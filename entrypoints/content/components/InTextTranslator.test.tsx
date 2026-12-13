@@ -5,6 +5,7 @@ import type { ModelSelectionSettings } from "~/utils/settings/model-selection";
 import type { TranslationResponse } from "~/utils/translation-result";
 
 const [settings] = createStore({
+	basic: { translationStyle: {} },
 	translate: {
 		inTextTranslateModel: {
 			modelId: "fallback-model",

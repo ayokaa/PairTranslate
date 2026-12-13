@@ -1,6 +1,7 @@
 import { trackDeep } from "@solid-primitives/deep";
 import { createEffect, createSignal, For, onCleanup } from "solid-js";
 import { createNodeObserver } from "@/hooks/observer";
+import { TranslationStyle } from "~/components/Style";
 import { useSettings } from "~/hooks/settings";
 import { useWebsiteRule } from "~/hooks/website-rule";
 import { PROMPT_ID } from "~/utils/constants";
@@ -216,6 +217,7 @@ export default () => {
 
 	return (
 		<>
+			<TranslationStyle />
 			<BatchInTextTranslation sections={sections()} onDelete={onDelete} />
 			<For each={batches()}>
 				{(batch) => (

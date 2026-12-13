@@ -13,12 +13,18 @@ const _getRpcClient = async () => {
 
 export const waitRpc = async (): Promise<void> => {
 	if (!window.rpc) {
-		window.rpc = await _getRpcClient();
+		window.__ptRpcPending ??= _getRpcClient();
+		try {
+			window.rpc = await window.__ptRpcPending;
+		} finally {
+			window.__ptRpcPending = undefined;
+		}
 	}
 };
 
 declare global {
 	interface Window {
 		rpc: Client<AllServices>;
+		__ptRpcPending?: Promise<Client<AllServices>>;
 	}
 }

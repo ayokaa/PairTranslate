@@ -1,8 +1,9 @@
-import { createEffect, createSignal, onMount, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { createKeyboardShortcut } from "~/hooks/keyboard-shortcut";
 import { useSettings } from "~/hooks/settings";
 import { useWebsiteRule } from "~/hooks/website-rule";
 import { loadPageState, savePageState } from "~/utils/page-state";
+import { CONTENT_TRANSLATE_EVENT } from "../runtime-api";
 import FloatingBall from "./FloatingBall";
 import FourFingerTap from "./FourFingerTap";
 import InputTranslator from "./InputTranslator";
@@ -26,6 +27,10 @@ export default (props: Props) => {
 	// toggling in this session). When explicit, it wins over website rules.
 	const [hasExplicitChoice, setHasExplicitChoice] = createSignal(false);
 	const [restored, setRestored] = createSignal(false);
+	let active = true;
+	onCleanup(() => {
+		active = false;
+	});
 
 	createEffect(() => {
 		props.onTranslationStateChange?.(inTextTranslateEnabled());
@@ -55,6 +60,10 @@ export default (props: Props) => {
 			}).catch(() => {});
 		}
 	};
+	const command = (event: Event) =>
+		toggleTranslate((event as CustomEvent<boolean | undefined>).detail);
+	window.addEventListener(CONTENT_TRANSLATE_EVENT, command);
+	onCleanup(() => window.removeEventListener(CONTENT_TRANSLATE_EVENT, command));
 
 	// Restore per-page state once on mount. A saved translateEnabled value (or a
 	// manual toggle in this session) takes precedence over website rules.
@@ -65,13 +74,16 @@ export default (props: Props) => {
 		}
 		loadPageState(window.location.href)
 			.then((state) => {
+				if (!active || hasExplicitChoice()) return;
 				if (state) {
 					setInTextTranslateEnabled(state.translateEnabled);
 					setHasExplicitChoice(true);
 				}
 			})
 			.catch(() => {})
-			.finally(() => setRestored(true));
+			.finally(() => {
+				if (active) setRestored(true);
+			});
 	});
 
 	// Handle keyboard shortcut

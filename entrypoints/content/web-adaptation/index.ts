@@ -67,6 +67,7 @@ export type WebAdaptationResult =
 // Serialize the entire trial, including manual requests made during an
 // automatic analysis. Background baseline checks also protect other tabs.
 let analysisQueue: Promise<unknown> = Promise.resolve();
+let lifecycle = 0;
 
 export function runWebAdaptation(
 	source: "manual" | "automatic",
@@ -172,6 +173,7 @@ function checkKey(value: string): string {
 async function analyzePage(
 	source: "manual" | "automatic",
 ): Promise<WebAdaptationResult> {
+	const startedLifecycle = lifecycle;
 	if (!/^https?:$/.test(window.location.protocol) || !document.body)
 		return "unavailable";
 	await waitRpc();
@@ -266,6 +268,7 @@ async function analyzePage(
 		if (snapshot.pairs.length === 0 && snapshot.untranslated.length === 0)
 			return "unavailable";
 		const pageChanged = () =>
+			startedLifecycle !== lifecycle ||
 			window.location.href !== initialUrl ||
 			getStructureKey(document) !== initialStructureKey;
 		if (pageChanged()) return "stale";
@@ -421,9 +424,12 @@ async function analyzePage(
 	}
 }
 
-export function initializeWebAdaptation(): void {
+export function initializeWebAdaptation(): () => void {
+	let disposed = false;
+	lifecycle++;
 	let active: Promise<WebAdaptationResult> | undefined;
 	const start = (source: "manual" | "automatic") => {
+		if (disposed) return Promise.resolve("stale" as const);
 		if (source === "manual") {
 			return runWebAdaptation("manual").catch(() => "failed" as const);
 		}
@@ -436,7 +442,7 @@ export function initializeWebAdaptation(): void {
 		return active;
 	};
 
-	browser.runtime.onMessage.addListener((message: unknown) => {
+	const messageListener = (message: unknown) => {
 		if (
 			window.top !== window ||
 			!message ||
@@ -446,12 +452,14 @@ export function initializeWebAdaptation(): void {
 		)
 			return;
 		return start("manual");
-	});
+	};
+	browser.runtime.onMessage.addListener(messageListener);
 
 	let timer: number | undefined;
 	let activeTranslationRequests = 0;
 	let pendingAutomaticCheck = false;
 	const schedule = () => {
+		if (disposed) return;
 		// Only the top frame analyses automatically: sub-frames would spend the
 		// adaptation budget on hosts the user never asked about.
 		if (window.top !== window) return;
@@ -481,7 +489,19 @@ export function initializeWebAdaptation(): void {
 	};
 	window.addEventListener(OBSERVATION_EVENT, schedule);
 	window.addEventListener(TRANSLATION_ACTIVITY_EVENT, onTranslationActivity);
-	listenSettings((settings) => {
+	const unlisten = listenSettings((settings) => {
 		if (settings.webAdaptation?.autoEnabled) schedule();
 	});
+	return () => {
+		disposed = true;
+		lifecycle++;
+		if (timer !== undefined) window.clearTimeout(timer);
+		browser.runtime.onMessage.removeListener(messageListener);
+		window.removeEventListener(OBSERVATION_EVENT, schedule);
+		window.removeEventListener(
+			TRANSLATION_ACTIVITY_EVENT,
+			onTranslationActivity,
+		);
+		unlisten();
+	};
 }

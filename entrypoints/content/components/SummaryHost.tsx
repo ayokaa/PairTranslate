@@ -19,6 +19,7 @@ import {
 	savePopupGeometry,
 } from "~/utils/summary/popup-storage";
 import { requestEmbeddedSummary } from "../embedded-summary";
+import { CONTENT_COMMAND_EVENT } from "../runtime-api";
 import SummaryPanel from "./SummaryPanel";
 
 const logger = createLogger(import.meta.env.DEV ? "debug" : "error", "Summary");
@@ -46,6 +47,7 @@ export default () => {
 	let savedGeometry: PopupGeometry | null = null;
 	let resizeAnchor: PopupGeometry | null = null;
 	let latestRequest = 0;
+	let active = true;
 	const [panelInput, setPanelInput] = createSignal<SummaryInput>();
 	const [refreshToken, setRefreshToken] = createSignal(0);
 
@@ -238,6 +240,7 @@ export default () => {
 		void embedded.then((input) => {
 			if (
 				request === latestRequest &&
+				active &&
 				window.location.href === href &&
 				!isSummaryDisabled(settings.websiteRules, hostname)
 			)
@@ -255,12 +258,14 @@ export default () => {
 		// overwritten by the stale persisted value.
 		loadPopupGeometry(window.location.href)
 			.then((g) => {
+				if (!active) return;
 				if (g && !savedGeometry) {
 					savedGeometry = g;
 				}
 			})
 			.catch((e) => logger.warn("Failed to load popup geometry:", e))
 			.finally(() => {
+				if (!active) return;
 				// Restore the summary popup once on mount if it was open before
 				// a reload/browser restart (when restorePageState is on). The
 				// summary result itself is served from the background's
@@ -268,7 +273,7 @@ export default () => {
 				if (!settings.basic.restorePageState) return;
 				loadPageState(window.location.href)
 					.then((state) => {
-						if (state?.summaryOpen) handleGenerateSummary();
+						if (active && state?.summaryOpen) handleGenerateSummary();
 					})
 					.catch(() => {});
 			});
@@ -290,12 +295,16 @@ export default () => {
 
 		messageListener = listener;
 		browser.runtime.onMessage.addListener(listener);
+		const command = (event: Event) => listener((event as CustomEvent).detail);
+		window.addEventListener(CONTENT_COMMAND_EVENT, command);
+		onCleanup(() => window.removeEventListener(CONTENT_COMMAND_EVENT, command));
 
 		resizeListener = handleWindowResize;
 		window.addEventListener("resize", handleWindowResize, { passive: true });
 	});
 
 	onCleanup(() => {
+		active = false;
 		latestRequest++;
 		if (messageListener) {
 			browser.runtime.onMessage.removeListener(messageListener);
