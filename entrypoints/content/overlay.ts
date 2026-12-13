@@ -2,46 +2,68 @@ import type { JSX } from "solid-js";
 import { render } from "solid-js/web";
 import { DATA_CONTAINER, DATA_STYLE } from "~/utils/constants";
 
-let _dispose: (() => void) | null = null;
-
-export const mountOverlay = (app: () => JSX.Element) => {
+export const mountOverlay = (
+	app: () => JSX.Element,
+	options: { onError?: (error: unknown) => void; signal?: AbortSignal } = {},
+) => {
+	let active = true;
+	let frame: number | undefined;
+	let solidDispose: (() => void) | undefined;
+	let documentStyle: HTMLStyleElement | undefined;
 	const container = document.createElement("div");
 	container.style.display = "contents";
 	container.setAttribute(DATA_CONTAINER, "");
 	const root = container.attachShadow({ mode: "open" });
-
+	const abort = () => {
+		dispose();
+		options.onError?.(new DOMException("Aborted", "AbortError"));
+	};
+	options.signal?.addEventListener("abort", abort, { once: true });
+	if (options.signal?.aborted) abort();
 	const stylePromise =
 		import.meta.env.MODE === "production"
-			? // This will not auto reload in dev mode
-				window.rpc.getContentStyles()
+			? window.rpc.getContentStyles()
 			: import("~/utils/css").then(({ getContentStyles }) =>
 					getContentStyles(),
 				);
-
-	stylePromise.then(([documentCss, shadowCss]: [string, string]) =>
-		requestAnimationFrame(() => {
-			const styleEl = document.createElement("style");
-			styleEl.textContent = documentCss;
-			styleEl.setAttribute(DATA_STYLE, "");
-			document.head.appendChild(styleEl);
-
-			const shadowStyleEl = document.createElement("style");
-			shadowStyleEl.textContent = shadowCss;
-			shadowStyleEl.setAttribute(DATA_STYLE, "");
-			root.appendChild(shadowStyleEl);
-
-			document.body.appendChild(container);
-
-			_dispose?.();
-			const solidDispose = render(app, root);
-			_dispose = () => {
-				solidDispose();
-				document.body.removeChild(container);
-				document.head.removeChild(styleEl);
-				_dispose = null;
-			};
-		}),
+	void stylePromise.then(
+		([documentCss, shadowCss]: [string, string]) => {
+			if (!active) return;
+			frame = requestAnimationFrame(() => {
+				frame = undefined;
+				if (!active) return;
+				if (documentCss) {
+					documentStyle = document.createElement("style");
+					documentStyle.textContent = documentCss;
+					documentStyle.setAttribute(DATA_STYLE, "");
+					document.head.appendChild(documentStyle);
+				}
+				const shadowStyle = document.createElement("style");
+				shadowStyle.textContent = shadowCss;
+				shadowStyle.setAttribute(DATA_STYLE, "");
+				root.appendChild(shadowStyle);
+				document.body.appendChild(container);
+				try {
+					solidDispose = render(app, root);
+				} catch (error) {
+					dispose();
+					options.onError?.(error);
+				}
+			});
+		},
+		(error) => {
+			dispose();
+			options.onError?.(error);
+		},
 	);
-
-	return () => _dispose?.();
+	function dispose() {
+		if (!active) return;
+		active = false;
+		options.signal?.removeEventListener("abort", abort);
+		if (frame !== undefined) cancelAnimationFrame(frame);
+		solidDispose?.();
+		container.remove();
+		documentStyle?.remove();
+	}
+	return dispose;
 };

@@ -1,6 +1,5 @@
-import { Show } from "solid-js";
-import { ContentStyle, KatexStyle, TranslationStyle } from "~/components/Style";
-import { createFrameTranslationBridge } from "~/hooks/frame-translation";
+import { onMount, Show } from "solid-js";
+import { ContentStyle } from "~/components/Style";
 import { ProgressIndicatorProvider } from "~/hooks/progress-indicator";
 import { SettingsProvider } from "~/hooks/settings";
 import { createTheme } from "~/hooks/theme";
@@ -12,31 +11,24 @@ import ProgressIndicator from "./components/ProgressIndicator";
 import SummaryHost from "./components/SummaryHost";
 import TipRenderer from "./components/TipRenderer";
 import TranslatorHost from "./components/TranslatorHost";
-import { registerEmbeddedSummary } from "./embedded-summary";
 
-const Content = () => {
+interface Props {
+	onReady?: () => void;
+	onTranslationStateChange?: (enabled: boolean) => void;
+}
+
+const Content = (props: Props) => {
 	// Media query is not supported in shadow DOM, so manually apply theme class
 	const theme = createTheme();
 	const isTopFrame = window.top === window;
-	if (!isTopFrame && window.parent === window.top) registerEmbeddedSummary();
-	const [frameTranslationEnabled, publishFrameTranslationState] =
-		createFrameTranslationBridge(isTopFrame);
+	onMount(() => props.onReady?.());
 
 	return (
 		<div class="overlay-container" attr:data-theme={getThemeClass(theme())}>
 			<ContentStyle />
-			<TranslationStyle />
-			<KatexStyle />
-			<Show
-				when={isTopFrame}
-				fallback={
-					<Show when={frameTranslationEnabled()} keyed>
-						<InTextTranslator />
-					</Show>
-				}
-			>
+			<Show when={isTopFrame} fallback={<InTextTranslator />}>
 				<TranslatorHost
-					onTranslationStateChange={publishFrameTranslationState}
+					onTranslationStateChange={props.onTranslationStateChange}
 				/>
 				<SummaryHost />
 				<PopupRenderer />
@@ -47,13 +39,13 @@ const Content = () => {
 	);
 };
 
-export default () => {
+export default (props: Props) => {
 	return (
 		<SettingsProvider>
 			<ProgressIndicatorProvider>
 				<PopupProvider>
 					<WebsiteRuleProvider>
-						<Content />
+						<Content {...props} />
 					</WebsiteRuleProvider>
 				</PopupProvider>
 			</ProgressIndicatorProvider>

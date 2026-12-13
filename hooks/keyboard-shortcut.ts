@@ -108,6 +108,13 @@ function matchesShortcut(
 	return false;
 }
 
+export function matchesKeyboardShortcut(
+	event: KeyboardEvent,
+	shortcut: string,
+): boolean {
+	return matchesShortcut(event, parseShortcut(shortcut));
+}
+
 /**
  * Hook for handling keyboard shortcuts
  */

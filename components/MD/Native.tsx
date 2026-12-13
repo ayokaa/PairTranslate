@@ -8,6 +8,7 @@ import {
 import { Dynamic } from "solid-js/web";
 import { animateEnter } from "~/hooks/animation";
 import { cn } from "~/utils/cn";
+import { acquireMathStyle } from "~/utils/math-style";
 import { loadKatex } from "./katex-loader.cjs";
 
 const styles: Record<string, string> = {
@@ -86,6 +87,8 @@ const math = () => (props: { content?: string; center?: boolean }) => {
 	onMount(() => {
 		const element = ref;
 		if (!element) return;
+		let releaseStyle: (() => void) | undefined;
+		onCleanup(() => releaseStyle?.());
 
 		createEffect(() => {
 			const content = props.content;
@@ -103,6 +106,7 @@ const math = () => (props: { content?: string; center?: boolean }) => {
 
 			// KaTeX disables rendering when it loads in a quirks-mode document.
 			if (!content || element.ownerDocument.compatMode !== "CSS1Compat") return;
+			releaseStyle ??= acquireMathStyle(element.ownerDocument);
 
 			try {
 				loadKatex().render(content, element, {

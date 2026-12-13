@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Load translation and summary capabilities on demand while keeping floating controls and the first shortcut available. Keep idle frames lightweight, run automatic language detection in the background, and load math styles only for rendered formulas. Cancel pending mounts on disable and dispatch the initial visible batch on the next frame.
+
 - Remove 21 unused components and legacy helpers while retaining active loading controls, model queues, migrations, and prompt templates.
 
 - Decouple fallback requests from the primary model's flow-control limits: when a primary channel fails (e.g. HTTP 429 rate limits, exhausted balance, or upstream errors), queued and incoming fallback-capable requests immediately bypass the primary queue under exponential backoff (2s up to 30s, resetting on recovery or credential changes) with fast-fail SDK retries (`maxRetries: 0`) on primary. Oversized batch translations are sub-batched in the background to honor the fallback model's own `maxBatchSize` and `maxTokensPerBatch`, full-page batch scheduling hot-updates its concurrency and batch limits in place without rebuilding translated paragraphs, and the progress indicator tracks the active fallback queue.

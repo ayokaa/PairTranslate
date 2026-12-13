@@ -15,7 +15,6 @@ import {
 } from "~/utils/errors";
 import { t } from "~/utils/i18n";
 import { areLanguagesSame } from "~/utils/language";
-import { detectSourceLanguage } from "~/utils/language-detection";
 import { createThinkingFilter } from "~/utils/llm/thinking-filter";
 import {
 	type ModelSelectionSettings,
@@ -31,7 +30,7 @@ import type { TranslateContext } from "~/utils/types";
 import { mightUseProgressIndicator } from "./progress-indicator";
 
 const detectAndSkip = async (
-	text: string,
+	_text: string,
 	srcLang: string | undefined,
 	dstLang: string,
 	promptId: string,
@@ -39,9 +38,9 @@ const detectAndSkip = async (
 	if (!shouldSkipSameLanguage(promptId)) return false;
 	const currentSrc = srcLang || "auto";
 	if (currentSrc !== "auto") return areLanguagesSame(currentSrc, dstLang);
-	const detected = await detectSourceLanguage(text);
-	if (!detected) return false;
-	return areLanguagesSame(detected, dstLang);
+	// Automatic language detection runs once in the background's request path.
+	// Keeping its n-gram tables out of each frame also avoids duplicate decisions.
+	return false;
 };
 
 // The sample the client and the background detect on, so both sides of the

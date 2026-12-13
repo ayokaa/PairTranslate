@@ -11,7 +11,10 @@ import {
 	Show,
 } from "solid-js";
 import { usePageContext } from "@/hooks/page-context";
-import { createIdleDebounce } from "@/hooks/throttle";
+import {
+	createIdleDebounce,
+	createRequestAnimationFrame,
+} from "@/hooks/throttle";
 import { Md } from "~/components/MD/Md";
 import { TranslateNodePortal } from "~/components/MPortal";
 import { useSettings } from "~/hooks/settings";
@@ -78,10 +81,12 @@ export const BatchInTextTranslation = (props: BatchProps) => {
 	const pageContext = useInTextPageContext(() => renderList().length > 0);
 
 	const batchIds = new Map<DOMSection, number>();
+	let dispatched = false;
 
 	const clear = () => {
 		setRenderList([]);
 		batchIds.clear();
+		dispatched = false;
 	};
 
 	createEffect(
@@ -93,7 +98,8 @@ export const BatchInTextTranslation = (props: BatchProps) => {
 					return;
 				}
 
-				createIdleDebounce(() => {
+				const dispatch = () => {
+					dispatched = true;
 					const model =
 						websiteRule.inTextTranslateModel ??
 						settings.translate.inTextTranslateModel;
@@ -159,7 +165,12 @@ export const BatchInTextTranslation = (props: BatchProps) => {
 
 						return prev;
 					});
-				});
+				};
+				// The initial visible set is already coalesced by the observer's
+				// frame. Dispatch it next frame; later scrolling retains its debounce.
+				dispatched
+					? createIdleDebounce(dispatch)
+					: createRequestAnimationFrame(dispatch);
 			},
 			{ defer: true },
 		),

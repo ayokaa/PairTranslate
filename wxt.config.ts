@@ -32,6 +32,8 @@ export default defineConfig({
 		web_accessible_resources: [
 			{
 				resources: [
+					"content-shell.js",
+					"content-runtime.js",
 					"katex/*",
 					"icons/*",
 					"iframe.html",
