@@ -22,10 +22,9 @@ import {
 	resolveThinkingBudget,
 	selectFallbackModelSelection,
 	selectFallbackModelThinkingBudget,
-	selectLLMModelOptions,
 	selectModelSelection,
 	selectModelThinkingBudget,
-	selectServicesByType,
+	selectTranslationModelOptions,
 } from "~/utils/settings/services";
 
 interface Props {
@@ -61,30 +60,13 @@ export const WebsiteRuleEditor = (props: Props) => {
 		),
 	);
 
-	const modelOptions = createMemo<SelectOption[]>(() => {
-		const options: SelectOption[] = [
-			{ value: "default", label: t("common.globalDefault") },
-		];
-
-		const traditionalServices = selectServicesByType(
-			settings.services,
-			"traditional",
-		);
-
-		for (const option of selectLLMModelOptions(settings.services)) {
-			options.push({ ...option, disabled: false });
-		}
-
-		for (const [uuid, service] of Object.entries(traditionalServices)) {
-			options.push({
-				value: uuid,
-				label: service.name,
-				disabled: false,
-			});
-		}
-
-		return options;
-	});
+	const modelOptions = createMemo<SelectOption[]>(() => [
+		{ value: "default", label: t("common.globalDefault") },
+		...selectTranslationModelOptions(settings.services).map((option) => ({
+			...option,
+			disabled: false,
+		})),
+	]);
 
 	const selectedModel = createMemo(() =>
 		resolveLLMModel(settings.services, local.inTextTranslateModel?.modelId),

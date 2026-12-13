@@ -329,6 +329,17 @@ export function selectLLMModelOptions(
 	return options;
 }
 
+export function selectTranslationModelOptions(
+	services: Record<string, ServiceSettings>,
+): Array<{ value: string; label: string }> {
+	return [
+		...selectLLMModelOptions(services),
+		...Object.entries(selectServicesByType(services, "traditional")).map(
+			([value, service]) => ({ value, label: service.name }),
+		),
+	];
+}
+
 export function selectServicesByType<TType extends ServiceSettings["type"]>(
 	services: Record<string, ServiceSettings>,
 	type: TType,

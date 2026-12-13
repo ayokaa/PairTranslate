@@ -4,9 +4,8 @@ import { t } from "~/utils/i18n";
 import type { ServicesSettings } from "~/utils/settings/def";
 import type { ModelSelectionSettings } from "~/utils/settings/model-selection";
 import {
-	selectLLMModelOptions,
 	selectModelSelection,
-	selectServicesByType,
+	selectTranslationModelOptions,
 } from "~/utils/settings/services";
 
 export function QuickModelSelect(props: {
@@ -17,10 +16,7 @@ export function QuickModelSelect(props: {
 }) {
 	const options = createMemo(() => [
 		{ value: "", label: t("settings.translation.noModel") },
-		...selectLLMModelOptions(props.services),
-		...Object.entries(selectServicesByType(props.services, "traditional")).map(
-			([value, service]) => ({ value, label: service.name }),
-		),
+		...selectTranslationModelOptions(props.services),
 	]);
 	const name = () =>
 		options().find((option) => option.value === props.value?.modelId)?.label;

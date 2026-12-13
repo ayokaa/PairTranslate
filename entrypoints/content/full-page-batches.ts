@@ -1,4 +1,5 @@
 import { batch as batchUpdates, createSignal, onCleanup } from "solid-js";
+import { isTranslationConfigurationError } from "~/utils/errors";
 import {
 	getTokenizedMarkdownFromSection,
 	type InlineTokenMap,
@@ -195,7 +196,13 @@ export function createFullPageBatches(
 						members.map(([, text]) => text),
 						signal,
 					);
-				} catch {
+				} catch (error) {
+					if (isTranslationConfigurationError(error))
+						return {
+							output: members.map(() => ""),
+							skipped: false,
+							errors: members.map(() => error.message),
+						};
 					// Let the normal translation path report lookup/transport errors.
 					return null;
 				}

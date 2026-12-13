@@ -20,7 +20,7 @@ export interface UseServiceManagementReturn<T extends ServiceSettings> {
 export function useServiceManagement<T extends ServiceSettings>(
 	getServices: () => Record<string, T>,
 	setServices: (updater: StoreSetter<ServicesSettings>) => void,
-	patchService?: (
+	patchService: (
 		path: SettingsPath,
 		before: unknown,
 		after: unknown,
@@ -63,11 +63,7 @@ export function useServiceManagement<T extends ServiceSettings>(
 		const e = editingService();
 		if (e) {
 			const [id, before] = e;
-			if (patchService) await patchService(["services", id], before, config);
-			else
-				await Promise.resolve(
-					setServices((data) => ({ ...data, [id]: config })),
-				);
+			await patchService(["services", id], before, config);
 		} else {
 			const newId = uuidv4();
 			await Promise.resolve(

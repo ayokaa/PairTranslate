@@ -1,5 +1,6 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 import { PROMPT_ID } from "~/utils/constants";
+import { TranslateErrorType } from "~/utils/errors";
 import type {
 	ChatRequest,
 	ChatResponse,
@@ -25,6 +26,7 @@ const ctx: TranslateContext = {
 
 const statsStore: Record<string, unknown> = {};
 const cacheEntries = new Map<string, { output: unknown; reasoning?: string }>();
+let failCacheWrites = false;
 const keyOf = (key: ArrayBuffer) =>
 	Array.from(new Uint8Array(key))
 		.map((byte) => byte.toString(16).padStart(2, "0"))
@@ -34,11 +36,13 @@ const fakeCache = {
 		keys.map((key) => cacheEntries.get(keyOf(key))),
 	get: async (key: ArrayBuffer) => cacheEntries.get(keyOf(key)),
 	set: async (key: ArrayBuffer, value: { output: unknown }) => {
+		if (failCacheWrites) throw new Error("Synthetic cache write failure");
 		cacheEntries.set(keyOf(key), value);
 	},
 	setMany: async (
 		entries: Array<{ key: ArrayBuffer; value: { output: unknown } }>,
 	) => {
+		if (failCacheWrites) throw new Error("Synthetic cache write failure");
 		for (const entry of entries)
 			cacheEntries.set(keyOf(entry.key), entry.value);
 	},
@@ -170,12 +174,46 @@ const { createTranslateService } = await import("./translate");
 const { getTranslationStats } = await import("~/utils/translation-stats");
 
 beforeEach(() => {
+	failCacheWrites = false;
 	activeSettings = makeSettings();
 	settingsListeners.clear();
 	cacheEntries.clear();
 	translateTraditional.mockClear();
 	for (const key of Object.keys(statsStore)) delete statsStore[key];
 });
+
+for (const thinCache of [true, false]) {
+	test(`cache write failure does not invoke the configured fallback (${thinCache ? "segments" : "scalar"})`, async () => {
+		failCacheWrites = true;
+		const seen: string[] = [];
+		chatHandler = async (request) => {
+			seen.push(request.model);
+			return {
+				output: "successful translation",
+				content: "successful translation",
+			};
+		};
+		const { unary } = await createTranslateService();
+		const response = await unary(
+			ctx,
+			{
+				modelId: PRIMARY_MODEL_ID,
+				fallback: { modelId: FALLBACK_MODEL_ID },
+				promptId: thinCache ? PROMPT_ID.batchTranslate : PROMPT_ID.translate,
+				srcLang: SRC,
+				dstLang: DST,
+				thinCache,
+			},
+			thinCache ? ["Original paragraph"] : "Original paragraph",
+		);
+		expect(response.output).toEqual(
+			thinCache ? ["successful translation"] : "successful translation",
+		);
+		expect(response.errors).toBeUndefined();
+		expect(seen).toEqual(["primary-model"]);
+		expect(cacheEntries.size).toBe(0);
+	});
+}
 
 test("unary falls back on primary error, uses fallback effort, records fallback stats, and does not poison primary cache", async () => {
 	const seen: ChatRequest[] = [];
@@ -263,6 +301,27 @@ test("unary falls back when primary model was deleted but fallback still exists"
 	const resp = await unary(ctx, options, "Article");
 	expect(resp.output).toBe("recovered");
 	expect(seen).toEqual(["fallback-model"]);
+	expect((await cachedUnary(ctx, options, "Article"))?.output).toBe(
+		"recovered",
+	);
+	expect(seen).toEqual(["fallback-model"]);
+});
+
+test("a missing primary cannot bypass fallback prompt validation during cache preflight", async () => {
+	const { cachedUnary } = await createTranslateService();
+	await expect(
+		cachedUnary(
+			ctx,
+			{
+				modelId: DELETED_MODEL_ID,
+				fallback: { modelId: FALLBACK_MODEL_ID },
+				promptId: "missing-prompt",
+				srcLang: SRC,
+				dstLang: DST,
+			},
+			"Article",
+		),
+	).rejects.toMatchObject({ type: TranslateErrorType.INVALID_PROMPT });
 });
 
 test("unary does not fall back on AbortError", async () => {

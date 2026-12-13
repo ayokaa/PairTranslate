@@ -19,7 +19,7 @@ import { generateTranslateSettings } from "~/utils/settings";
 import * as s from "~/utils/settings/def";
 import {
 	selectLLMModelOptions,
-	selectServicesByType,
+	selectTranslationModelOptions,
 } from "~/utils/settings/services";
 
 export default (props: { navId: string }) => {
@@ -52,7 +52,6 @@ export default (props: { navId: string }) => {
 	createEffect(() => {
 		trackStore(settings.services);
 		const services = unwrap(settings.services);
-		const traditionalServices = selectServicesByType(services, "traditional");
 
 		const options: SelectOption[] = [
 			{ value: "", label: t("settings.translation.noModel"), disabled: false },
@@ -63,15 +62,13 @@ export default (props: { navId: string }) => {
 			lLMOptions.push({ ...option, disabled: false });
 		}
 
-		const allOptions = [...lLMOptions];
-
-		Object.entries(traditionalServices).forEach(([uuid, service]) => {
-			allOptions.push({
-				value: uuid,
-				label: service.name,
+		const allOptions = [
+			...options,
+			...selectTranslationModelOptions(services).map((option) => ({
+				...option,
 				disabled: false,
-			});
-		});
+			})),
+		];
 
 		setLLMOptions(lLMOptions);
 		setAllOptions(allOptions);
