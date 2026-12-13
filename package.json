@@ -7,6 +7,7 @@
 	"scripts": {
 		"dev": "wxt",
 		"test": "bun test --isolate",
+		"test:browser": "node scripts/renovation/run.mjs",
 		"dev:firefox": "wxt -b firefox",
 		"build": "wxt build",
 		"build:firefox": "wxt build -b firefox",
@@ -53,6 +54,7 @@
 		"@wxt-dev/auto-icons": "^1.1.1",
 		"@wxt-dev/module-solid": "^1.1.4",
 		"daisyui": "^5.7.9",
+		"playwright": "1.61.1",
 		"tailwindcss": "^4.3.3",
 		"typescript": "^6.0.3",
 		"wxt": "^0.20.27"
