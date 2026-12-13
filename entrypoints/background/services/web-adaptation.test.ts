@@ -25,16 +25,17 @@ mock.module("#imports", () => ({
 	},
 }));
 
-mock.module("~/utils/settings/helper", () => ({
-	// Keep every export: a partial mock leaks into other test files.
-	getSettings: async () => settings,
-	saveSettings: async (next: unknown) => {
-		settings = next as typeof settings;
+mock.module("~/utils/settings/coordinator", () => ({
+	updateStoredSettings: async (
+		update: (value: typeof settings) => {
+			settings?: typeof settings;
+			result: unknown;
+		},
+	) => {
+		const mutation = await update(settings);
+		if (mutation.settings) settings = mutation.settings;
+		return mutation.result;
 	},
-	listenSettings: () => () => {},
-	listenEnabled: () => () => {},
-	getSettingsMigrationError: async () => undefined,
-	clearSettingsMigrationError: async () => {},
 }));
 
 const { createWebAdaptationService } = await import(

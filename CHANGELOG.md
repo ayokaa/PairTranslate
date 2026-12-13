@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Save settings through one background coordinator with field updates and stable collection identifiers. Preserve concurrent edits across extension pages and website adaptation, serialize per-URL state updates, and show confirmed save failures with retry and recovery.
+
 - Keep page translation in the ready browsing controls, retain its paragraphs while opening translation panels or summaries, and share progress and document styles across those views. Load Markdown and math renderers only when formatted output needs them.
 - Dispatch the first available cache batch separately, reuse completed cache preflights and equivalent in-flight requests, and let subscribers cancel independently. Keep forced retries separate and continue translation when a cache preflight fails.
 

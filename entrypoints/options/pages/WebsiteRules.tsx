@@ -15,7 +15,7 @@ import type { WebsiteRuleSettings } from "~/utils/settings/def";
 import { useWebsiteRuleManagement } from "../hooks/useWebsiteRuleManagement";
 
 export default (props: { navId: string }) => {
-	const { settings, setSettings } = useSettings();
+	const { settings, setSettings, setSettingsPatch } = useSettings();
 	const [showConfirmClose, setShowConfirmClose] = createSignal(false);
 
 	let changed = false;
@@ -33,11 +33,16 @@ export default (props: { navId: string }) => {
 	} = useWebsiteRuleManagement(
 		() => settings.websiteRules,
 		(updater) => setSettings("websiteRules", updater),
+		setSettingsPatch,
 	);
 
-	const handleSave = () => {
+	const handleSave = async () => {
 		if (currentRule) {
-			handleSaveRule(currentRule);
+			try {
+				await handleSaveRule(currentRule);
+			} catch {
+				return;
+			}
 			handleCloseModal();
 			changed = false;
 		}

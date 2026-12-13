@@ -894,3 +894,11 @@ deleteAllPatterns = "全部删除"
 patternsCount = "个模式"
 enableSummaryDesc = "允许在此网站上生成页面摘要"
 summarySettings = "摘要设置"
+
+[settings.save]
+saving = "正在保存设置"
+saved = "设置已保存"
+failed = "设置未能保存，已保留原有配置。"
+conflict = "此项目已修改或删除，请刷新页面后重新编辑。"
+invalid = "此设置修改无效，已保留原有配置。"
+retry = "重试保存"

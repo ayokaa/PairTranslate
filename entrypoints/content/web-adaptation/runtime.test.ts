@@ -50,6 +50,18 @@ mock.module("~/utils/settings/helper", () => ({
 	getSettingsMigrationError: async () => undefined,
 	clearSettingsMigrationError: async () => {},
 }));
+mock.module("~/utils/settings/coordinator", () => ({
+	updateStoredSettings: async (
+		update: (value: typeof settings) => {
+			settings?: typeof settings;
+			result: unknown;
+		},
+	) => {
+		const mutation = await update(settings);
+		if (mutation.settings) Object.assign(settings, mutation.settings);
+		return mutation.result;
+	},
+}));
 const realServices = { ...settingsServicesModule };
 mock.module("~/utils/settings/services", () => ({
 	...realServices,

@@ -14,6 +14,7 @@ import { useSettings } from "~/hooks/settings";
 import { SUPPORTED_LANGUAGES } from "~/utils/constants";
 import { t } from "~/utils/i18n";
 import type { ThinkingBudget } from "~/utils/llm/thinking";
+import { generateId } from "~/utils/rpc/core";
 import type { WebsiteRuleSettings } from "~/utils/settings";
 import {
 	getSupportedThinkingBudgets,
@@ -29,14 +30,21 @@ import {
 
 interface Props {
 	s: WebsiteRuleSettings;
-	onChange?: (newSettings: WebsiteRuleSettings) => void;
+	onChange?: (
+		newSettings: WebsiteRuleSettings,
+		before: WebsiteRuleSettings,
+	) => void;
 	/** Collapses the advanced sections and shortens headings for narrow surfaces. */
 	compact?: boolean;
 }
 
 export const WebsiteRuleEditor = (props: Props) => {
 	const { settings } = useSettings();
-	const [local, setLocal] = createStore<WebsiteRuleSettings>({ ...props.s });
+	const [local, setLocal] = createStore<WebsiteRuleSettings>({
+		...props.s,
+		id: props.s.id ?? generateId(),
+	});
+	let previous = structuredClone(unwrap(local));
 	const [errors, setErrors] = createStore({
 		urlPatterns: "" as string,
 	});
@@ -45,7 +53,9 @@ export const WebsiteRuleEditor = (props: Props) => {
 		on(
 			() => trackStore(local),
 			(val) => {
-				props.onChange?.(unwrap(val));
+				const next = structuredClone(unwrap(val));
+				props.onChange?.(next, previous);
+				previous = next;
 			},
 			{ defer: true },
 		),

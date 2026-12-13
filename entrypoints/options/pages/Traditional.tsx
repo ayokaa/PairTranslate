@@ -18,7 +18,7 @@ import BrowserTranslatorModal from "./BrowserTranslatorModal";
 import TraditionalModal from "./TraditionalModal";
 
 export default (props: { navId: string }) => {
-	const { settings, setSettings } = useSettings();
+	const { settings, setSettings, setSettingsPatch } = useSettings();
 	const [showBrowserTranslatorModal, setShowBrowserTranslatorModal] =
 		createSignal(false);
 
@@ -43,6 +43,7 @@ export default (props: { navId: string }) => {
 	} = useServiceManagement<TraditionalService>(
 		getTraditionalServices,
 		setTraditionalServices,
+		setSettingsPatch,
 	);
 
 	const renderTraditionalServiceCard = ({

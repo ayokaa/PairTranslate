@@ -1,20 +1,23 @@
 import { trackStore } from "@solid-primitives/deep";
 import { Gauge, Layers, Package, Users, Warehouse } from "lucide-solid";
 import { createEffect, createSignal, on } from "solid-js";
-import { createStore, reconcile, unwrap } from "solid-js/store";
+import { reconcile, unwrap } from "solid-js/store";
 import type z from "zod";
 import { FormGrid } from "~/components/settings/FormGrid";
 import { NumberInput } from "~/components/settings/NumberInput";
 import { SectionResetButton } from "~/components/settings/SectionResetButton";
 import { SettingsCard } from "~/components/settings/SettingsCard";
-import { useSettings } from "~/hooks/settings";
+import { useSettingsSection } from "~/hooks/settings-section";
 import { t } from "~/utils/i18n";
 import { generateQueueControlSettings } from "~/utils/settings";
 import * as s from "~/utils/settings/def";
 
 export default (props: { navId: string }) => {
-	const { settings, setSettings } = useSettings();
-	const [localQueue, setLocalQueue] = createStore(settings.queue);
+	const {
+		localSettings: localQueue,
+		setLocalSettings: setLocalQueue,
+		saveSettings,
+	} = useSettingsSection("queue");
 
 	const [validationErrors, setValidationErrors] =
 		createSignal<z.ZodError | null>(null);
@@ -30,7 +33,7 @@ export default (props: { navId: string }) => {
 				}
 
 				setValidationErrors(null);
-				setSettings("queue", reconcile(result.data));
+				void saveSettings(result.data);
 			},
 			{ defer: true },
 		),

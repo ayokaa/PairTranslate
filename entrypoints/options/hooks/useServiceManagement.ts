@@ -4,6 +4,7 @@ import { createEffect, createSignal } from "solid-js";
 import { produce, type StoreSetter, unwrap } from "solid-js/store";
 import { v4 as uuidv4 } from "uuid";
 import type { ServiceSettings, ServicesSettings } from "~/utils/settings";
+import type { SettingsPath } from "~/utils/settings/patch";
 
 export interface UseServiceManagementReturn<T extends ServiceSettings> {
 	services: Accessor<[string, T][]>;
@@ -12,13 +13,18 @@ export interface UseServiceManagementReturn<T extends ServiceSettings> {
 	handleAddService: () => void;
 	handleEditService: (serviceId: string) => void;
 	handleDeleteService: (serviceId: string) => void;
-	handleSaveService: (config: T) => void;
+	handleSaveService: (config: T) => Promise<void>;
 	handleCloseModal: () => void;
 }
 
 export function useServiceManagement<T extends ServiceSettings>(
 	getServices: () => Record<string, T>,
 	setServices: (updater: StoreSetter<ServicesSettings>) => void,
+	patchService?: (
+		path: SettingsPath,
+		before: unknown,
+		after: unknown,
+	) => Promise<void>,
 ): UseServiceManagementReturn<T> {
 	const [showModal, setShowModal] = createSignal(false);
 	const [editingService, setEditingService] = createSignal<
@@ -40,7 +46,7 @@ export function useServiceManagement<T extends ServiceSettings>(
 	const handleEditService = (serviceId: string) => {
 		const service = getServices()[serviceId];
 		if (service) {
-			setEditingService([serviceId, service]);
+			setEditingService([serviceId, structuredClone(unwrap(service))]);
 			setShowModal(true);
 		}
 	};
@@ -53,14 +59,20 @@ export function useServiceManagement<T extends ServiceSettings>(
 		);
 	};
 
-	const handleSaveService = (config: T) => {
+	const handleSaveService = async (config: T) => {
 		const e = editingService();
 		if (e) {
-			const [id, _] = e;
-			setServices((data) => ({ ...data, [id]: config }));
+			const [id, before] = e;
+			if (patchService) await patchService(["services", id], before, config);
+			else
+				await Promise.resolve(
+					setServices((data) => ({ ...data, [id]: config })),
+				);
 		} else {
 			const newId = uuidv4();
-			setServices((data) => ({ ...data, [newId]: config }));
+			await Promise.resolve(
+				setServices((data) => ({ ...data, [newId]: config })),
+			);
 		}
 	};
 

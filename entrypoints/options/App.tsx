@@ -22,6 +22,7 @@ import {
 	lazy,
 } from "solid-js";
 import { SettingsRecoveryBanner } from "~/components/SettingsRecoveryBanner";
+import { SettingsSaveStatus } from "~/components/SettingsSaveStatus";
 import { SettingsProvider, useSettings } from "~/hooks/settings";
 import { t } from "~/utils/i18n";
 import { getThemeClass } from "~/utils/theme";
@@ -95,6 +96,7 @@ const SettingsPage = () => {
 				</div>
 				<div class="w-full max-w-5xl mx-auto flex flex-col gap-6 pb-16">
 					<SettingsRecoveryBanner />
+					<SettingsSaveStatus />
 					<Basic navId="basic" />
 					<Translation navId="translate" />
 					<Summary navId="summary" />

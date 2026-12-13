@@ -154,6 +154,7 @@ export const SummarySettings = z
 export type SummarySettings = z.infer<typeof SummarySettings>;
 
 export const WebsiteRuleSettings = z.object({
+	id: z.uuid().optional(),
 	urlPatterns: z.array(z.string()),
 	enableTranslation: z.optional(z.boolean()),
 	enableSummary: z.optional(z.boolean()),
@@ -171,6 +172,7 @@ export const WebsiteRulesSettings = z.array(WebsiteRuleSettings);
 export type WebsiteRulesSettings = z.infer<typeof WebsiteRulesSettings>;
 
 const PromptStep = z.object({
+	id: z.uuid().optional(),
 	message: z.string(),
 	output: z
 		.union([

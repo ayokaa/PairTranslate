@@ -25,6 +25,7 @@ import { getThemeClass } from "@/utils/theme";
 import { Button } from "~/components/Button";
 import { Loading } from "~/components/Loading";
 import { SettingsRecoveryBanner } from "~/components/SettingsRecoveryBanner";
+import { SettingsSaveStatus } from "~/components/SettingsSaveStatus";
 import { SettingsProvider, useSettings } from "~/hooks/settings";
 import { createTheme } from "~/hooks/theme";
 import { cn } from "~/utils/cn";
@@ -151,6 +152,7 @@ const Content = (props: { children?: JSX.Element }) => {
 		<div class="flex h-full min-h-0 w-full flex-1 flex-col gap-3 overflow-x-clip p-3">
 			<div class="min-h-0 flex-1 overflow-y-auto overflow-x-clip">
 				<SettingsRecoveryBanner />
+				<SettingsSaveStatus compact />
 				{props.children}
 			</div>
 

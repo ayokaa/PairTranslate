@@ -3,6 +3,7 @@ import type { Accessor } from "solid-js";
 import { createEffect, createSignal } from "solid-js";
 import { unwrap } from "solid-js/store";
 import type { WebsiteRuleSettings } from "~/utils/settings/def";
+import type { SettingsPath } from "~/utils/settings/patch";
 
 export interface UseWebsiteRuleManagementReturn {
 	rules: Accessor<[number, WebsiteRuleSettings][]>;
@@ -11,7 +12,7 @@ export interface UseWebsiteRuleManagementReturn {
 	handleAddRule: () => void;
 	handleEditRule: (index: number) => void;
 	handleDeleteRule: (index: number) => void;
-	handleSaveRule: (config: WebsiteRuleSettings) => void;
+	handleSaveRule: (config: WebsiteRuleSettings) => Promise<void>;
 	handleCloseModal: () => void;
 }
 
@@ -20,6 +21,11 @@ export function useWebsiteRuleManagement(
 	setRules: (
 		updater: (data: WebsiteRuleSettings[]) => WebsiteRuleSettings[],
 	) => void,
+	patchRule?: (
+		path: SettingsPath,
+		before: unknown,
+		after: unknown,
+	) => Promise<void>,
 ): UseWebsiteRuleManagementReturn {
 	const [showModal, setShowModal] = createSignal(false);
 	const [editingRule, setEditingRule] = createSignal<
@@ -44,7 +50,7 @@ export function useWebsiteRuleManagement(
 		const rulesData = getRules();
 		const rule = rulesData[index];
 		if (rule) {
-			setEditingRule([index, rule]);
+			setEditingRule([index, structuredClone(unwrap(rule))]);
 			setShowModal(true);
 		}
 	};
@@ -57,17 +63,23 @@ export function useWebsiteRuleManagement(
 		});
 	};
 
-	const handleSaveRule = (config: WebsiteRuleSettings) => {
+	const handleSaveRule = async (config: WebsiteRuleSettings) => {
 		const e = editingRule();
 		if (e) {
-			const [index, _] = e;
-			setRules((data) => {
-				const newData = [...data];
-				newData[index] = config;
-				return newData;
-			});
+			const [index, before] = e;
+			if (patchRule && before.id) {
+				await patchRule(["websiteRules", { id: before.id }], before, config);
+				return;
+			}
+			await Promise.resolve(
+				setRules((data) => {
+					const newData = [...data];
+					newData[index] = config;
+					return newData;
+				}),
+			);
 		} else {
-			setRules((data) => [...data, config]);
+			await Promise.resolve(setRules((data) => [...data, config]));
 		}
 	};
 

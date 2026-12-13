@@ -17,7 +17,7 @@ import { useServiceManagement } from "../hooks/useServiceManagement";
 import LLMModal from "./LLMModal";
 
 export default (props: { navId: string }) => {
-	const { settings, setSettings } = useSettings();
+	const { settings, setSettings, setSettingsPatch } = useSettings();
 	type LLMService = ServiceByType<"llm">;
 
 	const getLLMServices = () => selectServicesByType(settings.services, "llm");
@@ -35,7 +35,11 @@ export default (props: { navId: string }) => {
 		handleDeleteService,
 		handleSaveService,
 		handleCloseModal,
-	} = useServiceManagement<LLMService>(getLLMServices, setLLMServices);
+	} = useServiceManagement<LLMService>(
+		getLLMServices,
+		setLLMServices,
+		setSettingsPatch,
+	);
 
 	const renderLLMServiceCard = ({
 		service,

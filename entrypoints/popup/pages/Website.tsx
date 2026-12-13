@@ -1,74 +1,46 @@
 import { CheckCheck, Link, Plus, Trash2 } from "lucide-solid";
-import { createEffect, createSignal, on, Show, untrack } from "solid-js";
-import { reconcile } from "solid-js/store";
+import {
+	createEffect,
+	createMemo,
+	createResource,
+	createSignal,
+	Show,
+} from "solid-js";
+import { unwrap } from "solid-js/store";
 import { Button } from "~/components/Button";
 import { WebsiteRuleEditor } from "~/components/website-rule/Editor";
 import { useSettings } from "~/hooks/settings";
 import { t } from "~/utils/i18n";
+import { generateId } from "~/utils/rpc/core";
 import type { WebsiteRuleSettings } from "~/utils/settings";
+import { findWebsiteRuleIndex } from "~/utils/website-rules";
 import { getCurrentDomain } from "../get-current";
 
 export default () => {
-	const { settings, setSettings } = useSettings();
-	const [domain, setDomain] = createSignal<string>();
-	const [rule, setRule] = createSignal<WebsiteRuleSettings | undefined>(
-		undefined,
-		{ equals: false },
+	const { settings, setSettings, setSettingsPatch } = useSettings();
+	const [domain] = createResource(getCurrentDomain);
+	const [selected, setSelected] = createSignal<string>();
+	const [draft, setDraft] = createSignal<WebsiteRuleSettings>();
+	let initialized = false;
+	createEffect(() => {
+		if (initialized || !domain()) return;
+		initialized = true;
+		const index = findWebsiteRuleIndex(settings.websiteRules, domain() ?? "");
+		const rule =
+			index === null
+				? { id: generateId(), urlPatterns: [domain() ?? ""] }
+				: settings.websiteRules[index];
+		setSelected(index === null ? undefined : rule.id);
+		setDraft(structuredClone(unwrap(rule)));
+	});
+	const existing = createMemo(() =>
+		settings.websiteRules.find((rule) => rule.id === selected()),
 	);
-	const [idx, setIdx] = createSignal<number | null>(null);
-
-	getCurrentDomain().then((hostname) => setDomain(hostname));
-
-	createEffect(
-		on(
-			() => domain(),
-			async (domain) => {
-				if (!domain) return;
-
-				const idx = await window.rpc.matchWebsiteRule(domain);
-				if (idx !== null) {
-					setRule(settings.websiteRules[idx]);
-					setIdx(idx);
-				} else {
-					const patterns: string[] = [];
-					const domainParts = domain.split(".");
-					switch (domainParts.length) {
-						case 0:
-							break;
-						case 1:
-							patterns.push(domain);
-							break;
-						case 2:
-							patterns.push(domain);
-							patterns.push(`*.${domain}`);
-							break;
-						default:
-							patterns.push(domain);
-							patterns.push(`*.${domainParts.slice(1).join(".")}`);
-							break;
-					}
-
-					setRule({
-						urlPatterns: patterns,
-					});
-				}
-			},
-			{ defer: true },
-		),
-	);
-
-	createEffect(
-		on(
-			[rule, idx],
-			([r, i]) => {
-				if (r && i !== null) {
-					setSettings("websiteRules", i, reconcile(r));
-				}
-			},
-			{ defer: true },
-		),
-	);
-
+	const change = (value: WebsiteRuleSettings, before: WebsiteRuleSettings) => {
+		setDraft(value);
+		const id = selected();
+		if (id) void setSettingsPatch(["websiteRules", { id }], before, value);
+	};
 	return (
 		<div class="flex flex-col gap-3">
 			<div class="flex items-center gap-2 rounded-box border border-base-200 px-3 py-2">
@@ -77,45 +49,54 @@ export default () => {
 					{domain()}
 				</span>
 				<Button
-					class="btn-square shrink-0 tooltip"
+					class="btn-square shrink-0"
 					variant="success"
 					size="xs"
-					data-tip={t("websiteRule.addRule")}
 					aria-label={t("websiteRule.addRule")}
-					onClick={() => {
-						if (idx() !== null) return;
-						const newIdx = settings.websiteRules.length;
-						const rule_ = rule();
-						if (!rule_) return;
-
-						setSettings("websiteRules", newIdx, rule_);
-						setIdx(newIdx);
+					disabled={Boolean(selected())}
+					onClick={async () => {
+						const rule = draft();
+						if (!rule) return;
+						try {
+							await setSettings("websiteRules", (items) => [...items, rule]);
+							setSelected(rule.id);
+						} catch {
+							/* Save status preserves the failed draft. */
+						}
 					}}
-					disabled={idx() !== null}
 				>
-					{idx() === null ? <Plus size={16} /> : <CheckCheck size={16} />}
+					{selected() ? <CheckCheck size={16} /> : <Plus size={16} />}
 				</Button>
 				<Button
-					class="btn-square shrink-0 tooltip"
+					class="btn-square shrink-0"
 					variant="ghost"
 					size="xs"
-					data-tip={t("websiteRule.deleteRule")}
 					aria-label={t("websiteRule.deleteRule")}
-					onClick={() => {
-						const idx_ = idx();
-						if (idx_ === null) return;
-						setSettings("websiteRules", (prev) =>
-							prev.filter((_, i) => i !== idx_),
-						);
-						setIdx(null);
+					disabled={!selected()}
+					onClick={async () => {
+						const id = selected();
+						if (!id) return;
+						try {
+							await setSettings("websiteRules", (items) =>
+								items.filter((rule) => rule.id !== id),
+							);
+							setSelected(undefined);
+						} catch {
+							/* Preserve the current editor on failure. */
+						}
 					}}
-					disabled={idx() === null}
 				>
 					<Trash2 size={16} />
 				</Button>
 			</div>
-			<Show when={rule()}>
-				{(r) => <WebsiteRuleEditor s={untrack(r)} onChange={setRule} compact />}
+			<Show when={draft()}>
+				{(rule) => (
+					<WebsiteRuleEditor
+						s={existing() ?? rule()}
+						onChange={change}
+						compact
+					/>
+				)}
 			</Show>
 		</div>
 	);

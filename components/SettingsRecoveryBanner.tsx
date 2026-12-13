@@ -21,7 +21,7 @@ interface SettingsRecoveryBannerProps {
 export const SettingsRecoveryBanner: Component<SettingsRecoveryBannerProps> = (
 	props,
 ) => {
-	const { setSettings } = useSettings();
+	const { replaceSettings } = useSettings();
 	const [errorInfo, setErrorInfo] = createSignal<
 		SettingsMigrationErrorState | undefined
 	>();
@@ -46,7 +46,7 @@ export const SettingsRecoveryBanner: Component<SettingsRecoveryBannerProps> = (
 		setResetting(true);
 		setResetError(null);
 		try {
-			setSettings(generateDefaultSettings());
+			await replaceSettings(generateDefaultSettings());
 			await clearSettingsMigrationError();
 			setErrorInfo(undefined);
 			browser.runtime.reload();
@@ -71,7 +71,8 @@ export const SettingsRecoveryBanner: Component<SettingsRecoveryBannerProps> = (
 			const error = changes[STORAGE_KEYS.settingsMigrationError]?.newValue as
 				| SettingsMigrationErrorState
 				| undefined;
-			error && setErrorInfo(error);
+			if (Object.hasOwn(changes, STORAGE_KEYS.settingsMigrationError))
+				setErrorInfo(error);
 		};
 		browser.storage.onChanged.addListener(listener);
 		onCleanup(() => browser.storage.onChanged.removeListener(listener));
