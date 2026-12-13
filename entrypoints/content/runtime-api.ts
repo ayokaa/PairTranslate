@@ -3,6 +3,15 @@ export const CONTENT_TRANSLATE_EVENT = "pair-translate:translate-page";
 export const CONTENT_TRANSLATION_STATE_EVENT =
 	"pair-translate:translation-state";
 export const PAGE_TRANSLATION_MESSAGE = "pair-translate:page-translation";
+export const PAGE_TRANSLATION_PORT = "pair-translate:page-status";
+export type PageTranslationStatus = {
+	enabled: boolean;
+	translated: boolean;
+	running?: number;
+	failed?: number;
+	modelId?: string;
+	error?: string;
+};
 
 export type ContentAction =
 	| { kind: "inspect" }

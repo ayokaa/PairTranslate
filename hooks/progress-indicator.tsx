@@ -21,6 +21,7 @@ type TrackedRequest = {
 type ProgressHub = {
 	requests: Map<symbol, TrackedRequest>;
 	listeners: Set<() => void>;
+	modelId?: string;
 };
 declare global {
 	interface Window {
@@ -63,6 +64,10 @@ export function ProgressIndicatorProvider(props: { children: JSX.Element }) {
 		publish();
 	});
 	const [status, setStatus] = createSignal<TranslateQueueStatus>();
+	createEffect(() => {
+		const current = status();
+		if (current) hub.modelId = current.modelId;
+	});
 	const enabled = createMemo(() => settings.basic.progressIndicationEnabled);
 
 	const beginRequest = (modelId: string, fallbackModelId?: string) => {

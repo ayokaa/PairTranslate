@@ -30,6 +30,32 @@ system = "系统与关于"
 openOptions = "更多设置"
 openTranslatorWindow = "打开翻译弹窗"
 
+[popup.page]
+title = "当前网页"
+extension = "扩展开关"
+translate = "翻译当前页"
+restore = "恢复原文"
+enableAndTranslate = "启用扩展并翻译"
+ready = "尚未翻译"
+translating = "正在翻译"
+bilingual = "双语显示"
+translated = "仅显示译文"
+partialError = "部分段落翻译失败，可在段落翻译菜单中重试。"
+disabled = "扩展已关闭"
+unavailable = "此浏览器页面不支持翻译。"
+failed = "未能更新当前网页，请重试。"
+autoTranslate = "本站自动翻译"
+siteSettings = "本站设置"
+back = "返回当前网页"
+configureModel = "配置翻译模型"
+usingFallback = "正在使用备用模型"
+
+[translatorWindow.layout]
+result = "译文"
+retry = "重新翻译"
+history = "展开历史"
+hideHistory = "收起历史"
+
 [popup.webAdaptation]
 stale = "分析期间网页或适配规则发生变化，请重试。"
 run = "适配当前网页"
@@ -76,6 +102,7 @@ copy = "复制翻译"
 toggleMarkdown = "切换 Markdown 渲染"
 
 [translatorWindow.messages]
+historyFailed = "未能保存翻译历史"
 copyFailed = "复制失败"
 
 # Common UI Elements

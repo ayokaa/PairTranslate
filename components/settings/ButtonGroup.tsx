@@ -58,6 +58,7 @@ export const ButtonGroup: Component<ButtonGroupProps> = (props) => {
 						)}
 						onClick={() => handleClick(option.value)}
 						disabled={option.disabled}
+						aria-pressed={local.value === option.value}
 						title={option.label}
 					>
 						{option.label}

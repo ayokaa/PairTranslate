@@ -1,315 +1,537 @@
-import { HashRouter, Route, useLocation, useNavigate } from "@solidjs/router";
 import {
-	Earth,
+	ArrowLeft,
 	ExternalLink,
 	FileText,
+	Globe,
+	Languages,
 	LayoutPanelLeft,
 	Power,
-	PowerOff,
+	RotateCcw,
 	Settings2,
 	ShieldCheck,
 	ShieldOff,
 	WandSparkles,
 } from "lucide-solid";
-import type { JSX } from "solid-js";
 import {
 	createEffect,
 	createMemo,
 	createResource,
 	createSignal,
-	Match,
-	Switch,
+	onCleanup,
+	Show,
 } from "solid-js";
+import { unwrap } from "solid-js/store";
 import { browser } from "#imports";
-import { getThemeClass } from "@/utils/theme";
 import { Button } from "~/components/Button";
-import { Loading } from "~/components/Loading";
 import { SettingsRecoveryBanner } from "~/components/SettingsRecoveryBanner";
 import { SettingsSaveStatus } from "~/components/SettingsSaveStatus";
+import { ButtonGroup } from "~/components/settings/ButtonGroup";
+import { QuickModelSelect } from "~/components/settings/QuickModelSelect";
 import { SettingsProvider, useSettings } from "~/hooks/settings";
 import { createTheme } from "~/hooks/theme";
-import { cn } from "~/utils/cn";
-import { WEB_ADAPTATION_MESSAGE } from "~/utils/constants";
+import { SUPPORTED_LANGUAGES, WEB_ADAPTATION_MESSAGE } from "~/utils/constants";
 import { t } from "~/utils/i18n";
-import { createLogger } from "~/utils/rpc/logger";
+import { generateId } from "~/utils/rpc/core";
+import type { WebsiteRuleSettings } from "~/utils/settings/def";
+import {
+	findServiceForModelRef,
+	selectLLMModelOptions,
+} from "~/utils/settings/services";
+import { getThemeClass } from "~/utils/theme";
 import { openTranslatorPopup } from "~/utils/translator-window";
 import { findWebsiteRuleIndex } from "~/utils/website-rules";
-import { getCurrentDomain } from "./get-current";
-import Overall from "./pages/Overall";
+import {
+	PAGE_TRANSLATION_MESSAGE,
+	PAGE_TRANSLATION_PORT,
+	type PageTranslationStatus,
+} from "../content/runtime-api";
 import Website from "./pages/Website";
 
-const logger = createLogger(import.meta.env.DEV ? "debug" : "error", "Popup");
-
-const Content = (props: { children?: JSX.Element }) => {
-	const { settings, setSettings } = useSettings();
-	const enabled = createMemo(() => settings.basic.enabled);
-
-	const navigate = useNavigate();
-	const location = useLocation();
-
-	const [domain] = createResource(getCurrentDomain);
-	const [adaptationRunning, setAdaptationRunning] = createSignal(false);
-	const [adaptationResult, setAdaptationResult] = createSignal("");
-	const adaptationResultText = () => {
-		switch (adaptationResult()) {
-			case "added":
-				return t("popup.webAdaptation.added");
-			case "updated":
-				return t("popup.webAdaptation.updated");
-			case "unchanged":
-				return t("popup.webAdaptation.unchanged");
-			case "disabled":
-				return t("popup.webAdaptation.disabled");
-			case "noModel":
-				return t("popup.webAdaptation.noModel");
-			case "unavailable":
-				return t("popup.webAdaptation.unavailable");
-			case "failed":
-				return t("popup.webAdaptation.failed");
-			case "stale":
-				return t("popup.webAdaptation.stale");
-			default:
-				return "";
+const Popup = () => {
+	const state = useSettings();
+	const theme = createTheme();
+	const [editingSite, setEditingSite] = createSignal(false);
+	const [working, setWorking] = createSignal(false);
+	const [feedback, setFeedback] = createSignal("");
+	const [pageState, setPageState] = createSignal<PageTranslationStatus>();
+	const [tab] = createResource(async () => {
+		const [current] = await browser.tabs.query({
+			active: true,
+			currentWindow: true,
+		});
+		try {
+			return {
+				id: current?.id,
+				domain: new URL(current?.url ?? "").hostname,
+				supported: /^https?:/.test(current?.url ?? ""),
+			};
+		} catch {
+			return { id: current?.id, domain: "", supported: false };
+		}
+	});
+	const rule = createMemo(() => {
+		const index = findWebsiteRuleIndex(
+			state.settings.websiteRules,
+			tab()?.domain ?? "",
+		);
+		return index === null ? undefined : state.settings.websiteRules[index];
+	});
+	const model = () =>
+		rule()?.inTextTranslateModel ??
+		state.settings.translate.inTextTranslateModel;
+	const modelAvailable = () =>
+		Boolean(
+			findServiceForModelRef(state.settings.services, model()?.modelId) ||
+				findServiceForModelRef(
+					state.settings.services,
+					model()?.fallback?.modelId,
+				),
+		);
+	const displayMode = () =>
+		rule()?.translateMode ?? state.settings.translate.translationMode;
+	const fullPage = () =>
+		rule()?.translateFullPage ?? state.settings.translate.translateFullPage;
+	const targetLang = () =>
+		rule()?.targetLang ?? state.settings.translate.targetLang;
+	const statusText = () =>
+		!state.settings.basic.enabled
+			? t("popup.page.disabled")
+			: !tab()?.supported
+				? t("popup.page.unavailable")
+				: (pageState()?.running ?? 0) > 0
+					? t("popup.page.translating")
+					: pageState()?.translated
+						? t(
+								displayMode() === "parallel"
+									? "popup.page.bilingual"
+									: "popup.page.translated",
+							)
+						: t("popup.page.ready");
+	createEffect(() =>
+		document.documentElement.setAttribute(
+			"data-theme",
+			getThemeClass(theme()) ?? "",
+		),
+	);
+	createEffect(() => {
+		const current = tab();
+		if (current?.id === undefined || !current.supported) return;
+		const port = browser.tabs.connect(current.id, {
+			name: PAGE_TRANSLATION_PORT,
+			frameId: 0,
+		});
+		port.onMessage.addListener((message: PageTranslationStatus) =>
+			setPageState(message),
+		);
+		port.onDisconnect.addListener(() => setPageState(undefined));
+		onCleanup(() => port.disconnect());
+	});
+	const updateSite = (changes: Partial<WebsiteRuleSettings>) => {
+		const current = rule();
+		if (current?.id)
+			return state.setSettingsPatch(
+				["websiteRules", { id: current.id }],
+				unwrap(current),
+				{ ...unwrap(current), ...changes },
+			);
+		const domain = tab()?.domain;
+		if (!domain) return Promise.resolve();
+		return Promise.resolve(
+			state.setSettings("websiteRules", (items) => [
+				...items,
+				{ id: generateId(), urlPatterns: [domain], ...changes },
+			]),
+		);
+	};
+	const sendPage = async (action: "toggle" | "summary", enabled?: boolean) => {
+		const tabId = tab()?.id;
+		if (tabId === undefined) return;
+		setWorking(true);
+		setFeedback("");
+		try {
+			if (!state.settings.basic.enabled)
+				await state.setSettings("basic", "enabled", true);
+			const result = (await browser.tabs.sendMessage(
+				tabId,
+				{ type: PAGE_TRANSLATION_MESSAGE, action, enabled },
+				{ frameId: 0 },
+			)) as PageTranslationStatus;
+			if (!result?.enabled || result.error) throw new Error("Page unavailable");
+			setPageState(result);
+		} catch {
+			setFeedback(t("popup.page.failed"));
+		} finally {
+			setWorking(false);
 		}
 	};
-	const runAdaptation = async () => {
-		setAdaptationRunning(true);
-		setAdaptationResult("");
+	const adapt = async () => {
+		const tabId = tab()?.id;
+		if (tabId === undefined) return;
+		setWorking(true);
+		setFeedback("");
 		try {
-			const tabs = await browser.tabs.query({
-				active: true,
-				currentWindow: true,
-			});
-			const tabId = tabs[0]?.id;
-			if (tabId === undefined) {
-				setAdaptationResult("unavailable");
-				return;
-			}
 			const result = await browser.tabs.sendMessage(
 				tabId,
 				{ type: WEB_ADAPTATION_MESSAGE },
 				{ frameId: 0 },
 			);
-			setAdaptationResult(typeof result === "string" ? result : "failed");
-		} catch {
-			setAdaptationResult("unavailable");
-		} finally {
-			setAdaptationRunning(false);
-		}
-	};
-
-	// Derive the exclusion state synchronously from local settings. Using the
-	// background matchWebsiteRule RPC here made the toggle feel laggy: the
-	// background rebuilds its matcher from storage events, so right after the
-	// first click it still reported the pre-change value and the button's icon,
-	// label, and styling appeared to "not take" until a later interaction.
-	const matchedWebsiteRuleIndex = createMemo(() =>
-		findWebsiteRuleIndex(settings.websiteRules, domain() ?? ""),
-	);
-	const isSummaryExcluded = createMemo(() => {
-		const idx = matchedWebsiteRuleIndex();
-		return idx !== null && settings.websiteRules[idx]?.enableSummary === false;
-	});
-
-	const toggleSummaryExclusion = () => {
-		const d = domain();
-		if (!d) return;
-		const idx = matchedWebsiteRuleIndex();
-		if (idx !== null) {
-			const currentlyExcluded =
-				settings.websiteRules[idx]?.enableSummary === false;
-			setSettings(
-				"websiteRules",
-				idx,
-				"enableSummary",
-				currentlyExcluded ? undefined : false,
+			const keys = [
+				"added",
+				"updated",
+				"unchanged",
+				"disabled",
+				"noModel",
+				"unavailable",
+				"failed",
+				"stale",
+			] as const;
+			setFeedback(
+				t(
+					`popup.webAdaptation.${keys.find((key) => key === result) ?? "failed"}`,
+				),
 			);
-		} else {
-			setSettings("websiteRules", settings.websiteRules.length, {
-				urlPatterns: [d],
-				enableSummary: false,
-			});
+		} catch {
+			setFeedback(t("popup.webAdaptation.unavailable"));
+		} finally {
+			setWorking(false);
 		}
 	};
-
-	getCurrentDomain()
-		.then((hostname) => window.rpc.matchWebsiteRule(hostname))
-		.then((idx) => navigate(idx === null ? "overall" : "website"))
-		.catch((e) => {
-			logger.error("Failed to determine website rule route:", e);
-			navigate("overall");
-		});
-
-	const theme = createTheme();
-	createEffect(() => {
-		document.documentElement.setAttribute(
-			"data-theme",
-			getThemeClass(theme()) || "",
+	const actualModelName = () => {
+		const current = model();
+		const active = pageState()?.modelId;
+		const id =
+			active !== undefined &&
+			(active === current?.modelId || active === current?.fallback?.modelId)
+				? active
+				: findServiceForModelRef(state.settings.services, current?.modelId)
+					? current?.modelId
+					: current?.fallback?.modelId;
+		return (
+			selectLLMModelOptions(state.settings.services).find(
+				(option) => option.value === id,
+			)?.label ?? findServiceForModelRef(state.settings.services, id)?.name
 		);
-	});
-
+	};
 	return (
-		<div class="flex h-full min-h-0 w-full flex-1 flex-col gap-3 overflow-x-clip p-3">
-			<div class="min-h-0 flex-1 overflow-y-auto overflow-x-clip">
-				<SettingsRecoveryBanner />
-				<SettingsSaveStatus compact />
-				{props.children}
-			</div>
-
-			<footer class="shrink-0 overflow-x-clip border-t border-base-200 pt-3">
-				<Button
-					class="mb-2 w-full"
-					variant="ghost"
-					outline
-					loading={adaptationRunning()}
-					onClick={runAdaptation}
-				>
-					<WandSparkles size={16} />
-					{adaptationRunning()
-						? t("popup.webAdaptation.running")
-						: t("popup.webAdaptation.run")}
-				</Button>
-				{adaptationResult() && (
-					<p class="mb-2 text-xs text-base-content/70" role="status">
-						{adaptationResultText()}
+		<div class="flex h-full min-h-0 flex-1 flex-col gap-3 overflow-x-clip bg-base-100 p-3 text-base-content">
+			<header class="flex shrink-0 items-center gap-2">
+				<Globe size={18} class="shrink-0 text-primary" />
+				<div class="min-w-0 flex-1">
+					<h1 class="text-sm font-semibold">{t("popup.page.title")}</h1>
+					<p
+						class="truncate text-xs text-base-content/65"
+						title={tab()?.domain}
+					>
+						{tab()?.domain || "PairTranslate"}
 					</p>
-				)}
-				<button
-					type="button"
-					class={cn(
-						"btn w-full justify-start gap-3 rounded-box",
-						enabled() ? "btn-primary" : "btn-outline border-base-300",
-					)}
-					aria-pressed={enabled()}
-					on:click={() => setSettings("basic", "enabled", !enabled())}
-				>
-					{enabled() ? <Power size={16} /> : <PowerOff size={16} />}
-					<span class="font-medium">
-						{enabled() ? t("popup.enable.on") : t("popup.enable.off")}
-					</span>
-				</button>
-
-				<div class="mt-2 flex items-center gap-1">
-					<Button
-						class="btn-ghost tooltip aspect-square flex-1 border border-base-300 bg-base-200 text-base-content"
-						size="sm"
-						on:click={openTranslatorPopup}
-						data-tip={t("popup.navigation.openTranslatorWindow")}
-						aria-label={t("popup.navigation.openTranslatorWindow")}
-					>
-						<LayoutPanelLeft size={16} />
-					</Button>
-					<Button
-						class="btn-ghost tooltip aspect-square flex-1 border border-base-300 bg-base-200 text-base-content"
-						size="sm"
-						disabled={!settings.summary.summaryModel}
-						on:click={async () => {
-							logger.info("Summary button clicked");
-							try {
-								const tabs = await browser.tabs.query({
-									active: true,
-									currentWindow: true,
-								});
-								const tabId = tabs[0]?.id;
-								logger.debug("Sending message to tab:", tabId);
-								if (tabId) {
-									await browser.tabs.sendMessage(tabId, {
-										type: "generate-summary",
-									});
-									logger.info("Message sent successfully");
-								}
-							} catch (e) {
-								logger.error("Failed to send message:", e);
-							}
-						}}
-						data-tip={t("summary.generate")}
-						aria-label={t("summary.generate")}
-					>
-						<FileText size={16} />
-					</Button>
-					<Button
-						class={cn(
-							"tooltip aspect-square flex-1 border",
-							isSummaryExcluded()
-								? "btn-error border-error"
-								: "btn-ghost border-base-300 bg-base-200 text-base-content",
-						)}
-						size="sm"
-						on:click={toggleSummaryExclusion}
-						data-tip={
-							isSummaryExcluded()
-								? t("summary.removeFromExclusion")
-								: t("summary.addToExclusion")
-						}
-						aria-label={
-							isSummaryExcluded()
-								? t("summary.removeFromExclusion")
-								: t("summary.addToExclusion")
-						}
-					>
-						{isSummaryExcluded() ? (
-							<ShieldOff size={16} />
-						) : (
-							<ShieldCheck size={16} />
-						)}
-					</Button>
-
-					<div class="divider divider-horizontal mx-0 h-6" />
-
-					<Switch>
-						<Match when={location.pathname.includes("overall")}>
-							<Button
-								class="btn-ghost tooltip aspect-square flex-1 border border-base-300 bg-base-200 text-base-content"
-								size="sm"
-								on:click={() => navigate("website")}
-								data-tip={t("nav.websiteRules")}
-								aria-label={t("nav.websiteRules")}
-							>
-								<Earth size={16} />
-							</Button>
-						</Match>
-						<Match when={location.pathname.includes("website")}>
-							<Button
-								class="btn-ghost tooltip aspect-square flex-1 border border-base-300 bg-base-200 text-base-content"
-								size="sm"
-								on:click={() => navigate("overall")}
-								data-tip={t("nav.basic")}
-								aria-label={t("nav.basic")}
-							>
-								<Settings2 size={16} />
-							</Button>
-						</Match>
-					</Switch>
-
-					<Button
-						class="btn-ghost tooltip aspect-square flex-1 border border-base-300 bg-base-200 text-base-content"
-						size="sm"
-						on:click={() => browser.runtime.openOptionsPage()}
-						data-tip={t("popup.navigation.openOptions")}
-						aria-label={t("popup.navigation.openOptions")}
-					>
-						<ExternalLink size={16} />
-					</Button>
 				</div>
+				<label class="flex items-center gap-2 text-xs">
+					<Power size={14} />
+					<span>{t("popup.page.extension")}</span>
+					<input
+						type="checkbox"
+						class="toggle toggle-primary toggle-sm"
+						aria-label={t("popup.page.extension")}
+						checked={state.settings.basic.enabled}
+						onChange={(event) =>
+							state.setSettings("basic", "enabled", event.currentTarget.checked)
+						}
+					/>
+				</label>
+			</header>
+			<Show
+				when={editingSite()}
+				fallback={
+					<>
+						<section class="rounded-box border border-base-300 bg-base-200/50 p-3">
+							<p class="mb-2 text-xs font-medium" role="status">
+								{statusText()}
+							</p>
+							<Button
+								class="w-full"
+								variant="primary"
+								disabled={
+									working() ||
+									!tab()?.supported ||
+									(!pageState()?.translated && !modelAvailable())
+								}
+								loading={working()}
+								data-testid="page-translation"
+								onClick={() =>
+									void sendPage("toggle", !pageState()?.translated)
+								}
+							>
+								{pageState()?.translated ? (
+									<RotateCcw size={16} />
+								) : (
+									<Languages size={16} />
+								)}
+								{pageState()?.translated
+									? t("popup.page.restore")
+									: state.settings.basic.enabled
+										? t("popup.page.translate")
+										: t("popup.page.enableAndTranslate")}
+							</Button>
+						</section>
+						<div class="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)] gap-2">
+							<QuickModelSelect
+								services={state.settings.services}
+								value={model()}
+								onChange={(selection) =>
+									rule()
+										? void updateSite({ inTextTranslateModel: selection })
+										: state.setSettings(
+												"translate",
+												"inTextTranslateModel",
+												selection,
+											)
+								}
+							/>
+							<label class="flex min-w-0 flex-col gap-1">
+								<span class="text-xs text-base-content/70">
+									{t("settings.translation.targetLanguage")}
+								</span>
+								<select
+									class="select select-sm w-full min-w-0"
+									aria-label={t("settings.translation.targetLanguage")}
+									onChange={(event) =>
+										rule()
+											? void updateSite({
+													targetLang: event.currentTarget.value,
+												})
+											: state.setSettings(
+													"translate",
+													"targetLang",
+													event.currentTarget.value,
+												)
+									}
+								>
+									{SUPPORTED_LANGUAGES.map((language) => (
+										<option
+											value={language.code}
+											selected={targetLang() === language.code}
+										>
+											{language.nativeName}
+										</option>
+									))}
+								</select>
+							</label>
+						</div>
+						<Show when={pageState()?.translated && actualModelName()}>
+							<p
+								class="truncate text-xs text-base-content/65"
+								title={actualModelName()}
+							>
+								{actualModelName()}
+								<Show
+									when={
+										Boolean(model()?.fallback?.modelId) &&
+										pageState()?.modelId === model()?.fallback?.modelId
+									}
+								>
+									{" "}
+									· {t("popup.page.usingFallback")}
+								</Show>
+							</p>
+						</Show>
+						<div class="grid shrink-0 grid-cols-2 gap-2">
+							<div class="min-w-0">
+								<p class="mb-1 text-xs text-base-content/70">
+									{t("settings.translation.translateFullPage")}
+								</p>
+								<ButtonGroup
+									size="xs"
+									stretch
+									options={[
+										{
+											value: "visible",
+											label: t("settings.translation.visible"),
+										},
+										{
+											value: "full",
+											label: t("settings.translation.fullPage"),
+										},
+									]}
+									value={fullPage() ? "full" : "visible"}
+									onChange={(value) =>
+										rule()
+											? void updateSite({ translateFullPage: value === "full" })
+											: state.setSettings(
+													"translate",
+													"translateFullPage",
+													value === "full",
+												)
+									}
+								/>
+							</div>
+							<div class="min-w-0">
+								<p class="mb-1 text-xs text-base-content/70">
+									{t("settings.translation.displayMode")}
+								</p>
+								<ButtonGroup
+									size="xs"
+									stretch
+									options={[
+										{
+											value: "parallel",
+											label: t("settings.translation.modeParallel"),
+										},
+										{
+											value: "replace",
+											label: t("settings.translation.modeReplace"),
+										},
+									]}
+									value={displayMode()}
+									onChange={(value) =>
+										rule()
+											? void updateSite({
+													translateMode: value as "parallel" | "replace",
+												})
+											: state.setSettings(
+													"translate",
+													"translationMode",
+													value as "parallel" | "replace",
+												)
+									}
+								/>
+							</div>
+						</div>
+						<label class="flex shrink-0 items-center justify-between gap-2 rounded-box border border-base-300 px-3 py-2 text-sm">
+							<span>{t("popup.page.autoTranslate")}</span>
+							<input
+								type="checkbox"
+								class="toggle toggle-primary toggle-sm"
+								aria-label={t("popup.page.autoTranslate")}
+								checked={rule()?.enableTranslation === true}
+								disabled={!tab()?.supported}
+								onChange={(event) =>
+									void updateSite({
+										enableTranslation: event.currentTarget.checked,
+									})
+								}
+							/>
+						</label>
+						<Show when={!modelAvailable()}>
+							<button
+								type="button"
+								class="text-left text-xs text-primary underline"
+								onClick={() => browser.runtime.openOptionsPage()}
+							>
+								{t("popup.page.configureModel")}
+							</button>
+						</Show>
+						<Show when={(pageState()?.failed ?? 0) > 0}>
+							<p class="text-xs text-error" role="alert">
+								{t("popup.page.partialError")}
+							</p>
+						</Show>
+					</>
+				}
+			>
+				<div class="min-h-0 flex-1 overflow-y-auto">
+					<Button
+						size="sm"
+						variant="ghost"
+						onClick={() => setEditingSite(false)}
+					>
+						<ArrowLeft size={14} />
+						{t("popup.page.back")}
+					</Button>
+					<Website />
+				</div>
+			</Show>
+			<div class="min-h-0 overflow-y-auto text-xs">
+				<SettingsRecoveryBanner class="text-xs" />
+				<SettingsSaveStatus compact />
+				<Show when={feedback()}>
+					<p class="wrap-break-word" role="status">
+						{feedback()}
+					</p>
+				</Show>
+			</div>
+			<footer class="mt-auto grid shrink-0 grid-cols-3 gap-2 border-t border-base-300 pt-2">
+				<Button
+					size="sm"
+					variant="ghost"
+					disabled={
+						working() ||
+						!tab()?.supported ||
+						!state.settings.summary.summaryModel ||
+						!state.settings.basic.enabled
+					}
+					onClick={() => void sendPage("summary")}
+				>
+					<FileText size={14} />
+					{t("summary.generate")}
+				</Button>
+				<Button
+					size="sm"
+					variant="ghost"
+					onClick={openTranslatorPopup}
+					title={t("popup.navigation.openTranslatorWindow")}
+					aria-label={t("popup.navigation.openTranslatorWindow")}
+				>
+					<LayoutPanelLeft size={14} />
+					{t("translatorWindow.actions.translate")}
+				</Button>
+				<Button size="sm" variant="ghost" onClick={() => setEditingSite(true)}>
+					<Settings2 size={14} />
+					{t("popup.page.siteSettings")}
+				</Button>
+				<Button
+					size="xs"
+					variant="ghost"
+					disabled={
+						working() || !state.settings.basic.enabled || !tab()?.supported
+					}
+					onClick={() => void adapt()}
+				>
+					<WandSparkles size={12} />
+					{t("popup.webAdaptation.run")}
+				</Button>
+				<Button
+					size="xs"
+					variant="ghost"
+					disabled={!tab()?.supported}
+					title={
+						rule()?.enableSummary === false
+							? t("summary.removeFromExclusion")
+							: t("summary.addToExclusion")
+					}
+					aria-label={
+						rule()?.enableSummary === false
+							? t("summary.removeFromExclusion")
+							: t("summary.addToExclusion")
+					}
+					onClick={() =>
+						void updateSite({
+							enableSummary:
+								rule()?.enableSummary === false ? undefined : false,
+						})
+					}
+				>
+					{rule()?.enableSummary === false ? (
+						<ShieldOff size={12} />
+					) : (
+						<ShieldCheck size={12} />
+					)}
+					{t("nav.summary")}
+				</Button>
+				<Button
+					size="xs"
+					variant="ghost"
+					onClick={() => browser.runtime.openOptionsPage()}
+				>
+					<ExternalLink size={12} />
+					{t("popup.navigation.openOptions")}
+				</Button>
 			</footer>
 		</div>
 	);
 };
 
-const FullScreenLoading = () => (
-	<div class="w-full h-full flex items-center justify-center">
-		<Loading size="xl" />
-	</div>
+export default () => (
+	<SettingsProvider>
+		<Popup />
+	</SettingsProvider>
 );
-
-export default () => {
-	return (
-		<SettingsProvider>
-			<HashRouter root={Content}>
-				<Route path="" component={FullScreenLoading} />
-				<Route path="overall" component={Overall} />
-				<Route path="website" component={Website} />
-			</HashRouter>
-		</SettingsProvider>
-	);
-};
