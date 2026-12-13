@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove 21 unused components and legacy helpers while retaining active loading controls, model queues, migrations, and prompt templates.
+
 - Decouple fallback requests from the primary model's flow-control limits: when a primary channel fails (e.g. HTTP 429 rate limits, exhausted balance, or upstream errors), queued and incoming fallback-capable requests immediately bypass the primary queue under exponential backoff (2s up to 30s, resetting on recovery or credential changes) with fast-fail SDK retries (`maxRetries: 0`) on primary. Oversized batch translations are sub-batched in the background to honor the fallback model's own `maxBatchSize` and `maxTokensPerBatch`, full-page batch scheduling hot-updates its concurrency and batch limits in place without rebuilding translated paragraphs, and the progress indicator tracks the active fallback queue.
 - Configure an optional fallback model (empty by default, with independent thinking effort when supported) in the settings page for each feature that uses models: in-text translation, floating translation, floating explanation, input translation, summary, page context, webpage adaptation, and website rule overrides. When the primary model fails on non-abort requests, unary, batch thin-cache, and streaming requests automatically fall back using the backup model's own queue, cache, and usage statistics.
 - Translate a paragraph as a whole after its inline text fades in, including when a page reuses the same paragraph for a later scene. Keep other paragraphs available during the reveal and honor cancellation in one-shot scans.

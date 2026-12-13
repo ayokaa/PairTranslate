@@ -8,6 +8,7 @@
 		"dev": "wxt",
 		"test": "bun test --isolate",
 		"test:browser": "node scripts/renovation/run.mjs",
+		"audit:unused": "git ls-files --cached --others --exclude-standard | node scripts/audit-unused.mjs",
 		"dev:firefox": "wxt -b firefox",
 		"build": "wxt build",
 		"build:firefox": "wxt build -b firefox",
