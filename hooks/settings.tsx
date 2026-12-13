@@ -27,10 +27,13 @@ interface SettingsContextType {
 
 const SettingsContext = createContext<SettingsContextType>();
 
-export function SettingsProvider(props: { children: JSX.Element }) {
+export function SettingsProvider(props: {
+	children: JSX.Element;
+	initialSettings?: s.SettingsSchema;
+}) {
 	const [settings, setSettings] = createStore<s.SettingsSchema>(
 		// @ts-ignore This is usually fine, since children are only rendered after loaded
-		{},
+		props.initialSettings ? structuredClone(props.initialSettings) : {},
 	);
 	const [loading, setLoading] = createSignal(true);
 	const [error, setError] = createSignal<string | null>(null);
@@ -58,7 +61,7 @@ export function SettingsProvider(props: { children: JSX.Element }) {
 				setLoading(false);
 				setRender(true);
 			});
-		});
+		}, props.initialSettings);
 		onCleanup(() => {
 			active = false;
 			unlisten();

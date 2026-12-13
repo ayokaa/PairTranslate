@@ -14,8 +14,34 @@ type StoredObservation = {
 	nodes: Map<Node, Element>;
 };
 
-const observations = new Map<string, StoredObservation>();
-let observationKeyByNode = new WeakMap<Node, string>();
+type ObservationStore = {
+	observations: Map<string, StoredObservation>;
+	byNode: WeakMap<Node, string>;
+	nodeCount: number;
+	sourceCharacters: number;
+	pairs: Map<string, number>;
+};
+declare global {
+	interface Window {
+		__ptObservations?: ObservationStore;
+	}
+}
+const createStore = (): ObservationStore => ({
+	observations: new Map(),
+	byNode: new WeakMap(),
+	nodeCount: 0,
+	sourceCharacters: 0,
+	pairs: new Map(),
+});
+const sharedStore = () => {
+	if (typeof window === "undefined") return createStore();
+	window.__ptObservations ??= createStore();
+	return window.__ptObservations;
+};
+const store = sharedStore();
+const observations = store.observations;
+const sourcePairCounts = store.pairs;
+
 /**
  * Shared character budget for original text: the sampled sources of one
  * analysis, the untranslated evidence and the observed pairs all draw on it.
@@ -29,10 +55,6 @@ export const MAX_ADAPTATION_SOURCE_CHARACTERS = 50_000;
 export const MAX_ADAPTATION_OBSERVATION_NODES = 50_000;
 export const OBSERVATION_EVENT = "pair-translate:observation";
 
-let observedNodes = 0;
-let observedSourceCharacters = 0;
-const sourcePairCounts = new Map<string, number>();
-
 function normalizedSource(source: string): string {
 	return source.replace(/\s+/g, " ").trim();
 }
@@ -40,7 +62,7 @@ function normalizedSource(source: string): string {
 function retainSource(source: string): void {
 	const key = normalizedSource(source);
 	const count = sourcePairCounts.get(key);
-	if (count === undefined) observedSourceCharacters += key.length;
+	if (count === undefined) store.sourceCharacters += key.length;
 	sourcePairCounts.set(key, (count ?? 0) + 1);
 }
 
@@ -50,7 +72,7 @@ function releaseSource(source: string): void {
 	if (count === undefined) return;
 	if (count === 1) {
 		sourcePairCounts.delete(key);
-		observedSourceCharacters -= key.length;
+		store.sourceCharacters -= key.length;
 	} else {
 		sourcePairCounts.set(key, count - 1);
 	}
@@ -67,20 +89,19 @@ function removeObservation(key: string): void {
 	const observation = observations.get(key);
 	if (!observation) return;
 	observations.delete(key);
-	for (const node of observation.nodes.keys())
-		observationKeyByNode.delete(node);
-	observedNodes -= observation.nodes.size;
+	for (const node of observation.nodes.keys()) store.byNode.delete(node);
+	store.nodeCount -= observation.nodes.size;
 	releaseSource(observation.source);
 }
 
 function removeNode(node: Node): void {
-	const key = observationKeyByNode.get(node);
+	const key = store.byNode.get(node);
 	if (!key) return;
-	observationKeyByNode.delete(node);
+	store.byNode.delete(node);
 	const observation = observations.get(key);
 	if (!observation) return;
 	observation.nodes.delete(node);
-	observedNodes--;
+	store.nodeCount--;
 	if (observation.nodes.size === 0) removeObservation(key);
 }
 
@@ -104,7 +125,7 @@ export function recordTranslationObservation(
 	)
 		return;
 	const key = observationKey(source, translation);
-	const previousKey = observationKeyByNode.get(start);
+	const previousKey = store.byNode.get(start);
 	const previous = previousKey ? observations.get(previousKey) : undefined;
 	if (previousKey === key && previous?.nodes.get(start) === element) return;
 	if (previousKey) removeNode(start);
@@ -122,11 +143,11 @@ export function recordTranslationObservation(
 	}
 	observation.nodes.set(start, element);
 	observations.set(key, observation);
-	observationKeyByNode.set(start, key);
-	observedNodes++;
+	store.byNode.set(start, key);
+	store.nodeCount++;
 	while (
-		observedNodes > MAX_ADAPTATION_OBSERVATION_NODES ||
-		observedSourceCharacters > MAX_ADAPTATION_SOURCE_CHARACTERS
+		store.nodeCount > MAX_ADAPTATION_OBSERVATION_NODES ||
+		store.sourceCharacters > MAX_ADAPTATION_SOURCE_CHARACTERS
 	) {
 		removeOldestObservation();
 	}
@@ -170,15 +191,15 @@ export function getTranslationObservations(): TranslationObservation[] {
  * source/translation pair to the adaptation model.
  */
 export function removeTranslationObservation(node: Node): void {
-	const key = observationKeyByNode.get(node);
+	const key = store.byNode.get(node);
 	if (!key) return;
 	removeNode(node);
 }
 
 export function clearTranslationObservations(): void {
 	observations.clear();
-	observationKeyByNode = new WeakMap();
-	observedNodes = 0;
-	observedSourceCharacters = 0;
+	store.byNode = new WeakMap();
+	store.nodeCount = 0;
+	store.sourceCharacters = 0;
 	sourcePairCounts.clear();
 }

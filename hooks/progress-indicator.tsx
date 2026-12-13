@@ -18,6 +18,16 @@ type TrackedRequest = {
 	fallbackModelId?: string;
 };
 
+type ProgressHub = {
+	requests: Map<symbol, TrackedRequest>;
+	listeners: Set<() => void>;
+};
+declare global {
+	interface Window {
+		__ptProgress?: ProgressHub;
+	}
+}
+
 type ProgressIndicatorContextValue = {
 	counter: Accessor<number>;
 	modelId: Accessor<string | undefined>;
@@ -30,22 +40,40 @@ const ProgressIndicatorContext = createContext<ProgressIndicatorContextValue>();
 
 export function ProgressIndicatorProvider(props: { children: JSX.Element }) {
 	const { settings } = useSettings();
-	const [requests, setRequests] = createSignal<TrackedRequest[]>([]);
+	window.__ptProgress ??= { requests: new Map(), listeners: new Set() };
+	const hub = window.__ptProgress;
+	const [requests, setRequests] = createSignal<TrackedRequest[]>([
+		...hub.requests.values(),
+	]);
+	const owned = new Set<symbol>();
+	const update = () => setRequests([...hub.requests.values()]);
+	hub.listeners.add(update);
+	const publish = () => {
+		for (const listener of hub.listeners) listener();
+		window.dispatchEvent(
+			new CustomEvent<number>(TRANSLATION_ACTIVITY_EVENT, {
+				detail: hub.requests.size,
+			}),
+		);
+	};
+	onCleanup(() => {
+		hub.listeners.delete(update);
+		for (const key of owned) hub.requests.delete(key);
+		owned.clear();
+		publish();
+	});
 	const [status, setStatus] = createSignal<TranslateQueueStatus>();
 	const enabled = createMemo(() => settings.basic.progressIndicationEnabled);
 
-	createEffect(() => {
-		window.dispatchEvent(
-			new CustomEvent<number>(TRANSLATION_ACTIVITY_EVENT, {
-				detail: requests().length,
-			}),
-		);
-	});
-
 	const beginRequest = (modelId: string, fallbackModelId?: string) => {
 		const key = Symbol();
-		setRequests((prev) => [...prev, { key, modelId, fallbackModelId }]);
-		return () => setRequests((prev) => prev.filter((item) => item.key !== key));
+		owned.add(key);
+		hub.requests.set(key, { key, modelId, fallbackModelId });
+		publish();
+		return () => {
+			owned.delete(key);
+			if (hub.requests.delete(key)) publish();
+		};
 	};
 
 	const activeRequest = createMemo(

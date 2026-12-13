@@ -5,6 +5,7 @@ import { render } from "solid-js/web";
 
 let failRender = false;
 let moduleLoads = 0;
+let controlledLoad: Promise<{ render: typeof renderKatex }> | undefined;
 const renderKatex = mock(
 	(content: string, target: HTMLElement, _options?: KatexOptions) => {
 		if (failRender) throw new Error("Controlled rendering failure");
@@ -12,9 +13,17 @@ const renderKatex = mock(
 	},
 );
 
-mock.module("katex/dist/katex.js", () => {
-	moduleLoads++;
-	return { default: { render: renderKatex }, render: renderKatex };
+mock.module("./katex-loader", () => {
+	let renderer: { render: typeof renderKatex } | undefined;
+	return {
+		loadKatex: () => {
+			if (controlledLoad) return controlledLoad;
+			if (renderer) return renderer;
+			moduleLoads++;
+			renderer = { render: renderKatex };
+			return Promise.resolve(renderer);
+		},
+	};
 });
 
 const { default: NativeMapping } = await import("./Native");
@@ -34,6 +43,7 @@ const setMode = (mode: "CSS1Compat" | "BackCompat") => {
 };
 
 beforeEach(() => {
+	controlledLoad = undefined;
 	failRender = false;
 	renderKatex.mockClear();
 	setMode("CSS1Compat");
@@ -144,6 +154,31 @@ describe("math rendering compatibility", () => {
 		await settle();
 
 		expect(host.textContent).toBe("rendered:y+2");
+	});
+
+	test("a pending math module cannot render an unmounted formula", async () => {
+		const pending = Promise.withResolvers<{ render: typeof renderKatex }>();
+		controlledLoad = pending.promise;
+		dispose = render(() => <MathComponent content="old" />, host);
+		const target = host.firstElementChild;
+		dispose();
+		dispose = undefined;
+		pending.resolve({ render: renderKatex });
+		await settle();
+		expect(target?.textContent).toBe("");
+		expect(renderKatex).not.toHaveBeenCalled();
+	});
+
+	test("content changes during a module load render only the current formula", async () => {
+		const pending = Promise.withResolvers<{ render: typeof renderKatex }>();
+		controlledLoad = pending.promise;
+		const [content, setContent] = createSignal("old");
+		dispose = render(() => <MathComponent content={content()} />, host);
+		setContent("new");
+		pending.resolve({ render: renderKatex });
+		await settle();
+		expect(host.textContent).toBe("rendered:new");
+		expect(renderKatex.mock.calls.map((call) => call[0])).toEqual(["new"]);
 	});
 
 	test("a local rendering failure preserves neighboring text", async () => {

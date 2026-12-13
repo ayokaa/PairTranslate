@@ -1,9 +1,13 @@
 export const CONTENT_COMMAND_EVENT = "pair-translate:content-command";
 export const CONTENT_TRANSLATE_EVENT = "pair-translate:translate-page";
+export const CONTENT_TRANSLATION_STATE_EVENT =
+	"pair-translate:translation-state";
 export const PAGE_TRANSLATION_MESSAGE = "pair-translate:page-translation";
 
 export type ContentAction =
 	| { kind: "inspect" }
+	| { kind: "runtime" }
+	| { kind: "controls"; visible: boolean }
 	| { kind: "translate"; enabled?: boolean }
 	| { kind: "event"; event: Event }
 	| { kind: "summary" }
@@ -15,6 +19,8 @@ export interface ContentHandle {
 }
 
 export interface ContentStartOptions {
+	settings?: SettingsSchema;
+	translated?: boolean;
 	signal: AbortSignal;
 	onAction: (action: ContentAction) => void;
 	onTranslationStateChange: (enabled: boolean) => void;
@@ -27,3 +33,5 @@ declare global {
 		__ptEmbeddedSummary?: (url: string) => Promise<unknown>;
 	}
 }
+
+import type { SettingsSchema } from "~/utils/settings/def";

@@ -6,6 +6,7 @@ import {
 	FRAME_TRANSLATION_PORT_NAME,
 	isFrameTranslationStateMessage,
 } from "~/utils/frame-translation";
+import type { SettingsSchema } from "~/utils/settings/def";
 import { listenSettings } from "~/utils/settings/helper";
 import { FRAME_SUMMARY_MESSAGE } from "~/utils/summary/frame";
 import type {
@@ -13,7 +14,11 @@ import type {
 	ContentHandle,
 	ContentStartOptions,
 } from "./runtime-api";
-import { PAGE_TRANSLATION_MESSAGE } from "./runtime-api";
+import {
+	CONTENT_TRANSLATE_EVENT,
+	CONTENT_TRANSLATION_STATE_EVENT,
+	PAGE_TRANSLATION_MESSAGE,
+} from "./runtime-api";
 
 export default defineContentScript({
 	matches: ["<all_urls>"],
@@ -22,11 +27,13 @@ export default defineContentScript({
 	main(ctx) {
 		const isTopFrame = window.top === window;
 		let enabled = false;
+		let initialSettings: SettingsSchema | undefined;
 		let generation = 0;
 		let lifetime = new AbortController();
 		let shell: ContentHandle | undefined;
 		let runtime: ContentHandle | undefined;
 		let loading: Promise<ContentHandle | undefined> | undefined;
+		let shellLoading: Promise<ContentHandle | undefined> | undefined;
 		let port: ReturnType<typeof browser.runtime.connect> | undefined;
 		let translated = false;
 		let shortcut = "";
@@ -38,6 +45,9 @@ export default defineContentScript({
 			import(/* @vite-ignore */ browser.runtime.getURL(`/${name}.js`));
 		const publish = (next: boolean) => {
 			translated = next;
+			window.dispatchEvent(
+				new CustomEvent(CONTENT_TRANSLATION_STATE_EVENT, { detail: next }),
+			);
 			try {
 				if (isTopFrame)
 					port?.postMessage(createFrameTranslationStateMessage(next));
@@ -46,6 +56,12 @@ export default defineContentScript({
 			}
 		};
 		const options = (version: number): ContentStartOptions => ({
+			get settings() {
+				return initialSettings;
+			},
+			get translated() {
+				return translated;
+			},
 			signal: lifetime.signal,
 			onAction: (action) => {
 				if (generation === version && enabled) void activate(action);
@@ -54,6 +70,34 @@ export default defineContentScript({
 				if (generation === version && enabled) publish(next);
 			},
 		});
+		async function startShell(): Promise<ContentHandle | undefined> {
+			if (!enabled) return;
+			if (shell) return shell;
+			if (shellLoading) return shellLoading;
+			const version = generation;
+			shellLoading = (async () => {
+				await importScript("content-shell");
+				if (!enabled || generation !== version) return;
+				const handle = await window.__ptStartShell?.(options(version));
+				if (!handle) throw new Error("Translation controls did not register");
+				if (!enabled || generation !== version) {
+					handle.dispose();
+					return;
+				}
+				shell = handle;
+				if (runtime)
+					await handle.command?.({ kind: "controls", visible: false });
+				return handle;
+			})()
+				.catch((error) => {
+					console.error("Unable to start PairTranslate controls", error);
+					return undefined;
+				})
+				.finally(() => {
+					if (version === generation) shellLoading = undefined;
+				});
+			return shellLoading;
+		}
 		const capture = (event: Event) => {
 			if (!loading) return;
 			const previous = pending.at(-1);
@@ -76,6 +120,11 @@ export default defineContentScript({
 			action?: ContentAction,
 		): Promise<ContentHandle | undefined> {
 			if (!enabled) return;
+			if (action?.kind === "translate" || action?.kind === "inspect") {
+				const handle = await startShell();
+				await handle?.command?.(action);
+				return handle;
+			}
 			if (runtime) {
 				if (action) await runtime.command?.(action);
 				return runtime;
@@ -86,6 +135,7 @@ export default defineContentScript({
 			captureEvents(true);
 			loading = (async () => {
 				await importScript("content-runtime");
+				await startShell();
 				if (!enabled || generation !== version) return;
 				const handle = await window.__ptStartRuntime?.(options(version));
 				if (!handle) throw new Error("Content runtime did not register");
@@ -94,8 +144,7 @@ export default defineContentScript({
 					return;
 				}
 				runtime = handle;
-				shell?.dispose();
-				shell = undefined;
+				await shell?.command?.({ kind: "controls", visible: false });
 				captureEvents(false);
 				for (const queued of pending.splice(0)) await handle.command?.(queued);
 				return handle;
@@ -120,6 +169,7 @@ export default defineContentScript({
 			captureEvents(false);
 			pending.length = 0;
 			loading = undefined;
+			shellLoading = undefined;
 			shell?.dispose();
 			shell = undefined;
 			runtime?.dispose();
@@ -130,7 +180,8 @@ export default defineContentScript({
 			port = browser.runtime.connect({ name: FRAME_TRANSLATION_PORT_NAME });
 			port.onMessage.addListener((message) => {
 				if (isTopFrame || !isFrameTranslationStateMessage(message)) return;
-				if (message.enabled) void activate();
+				if (message.enabled)
+					void activate({ kind: "translate", enabled: true });
 				else stop();
 			});
 			port.onDisconnect.addListener(() => {
@@ -139,6 +190,7 @@ export default defineContentScript({
 			if (isTopFrame) publish(translated);
 		};
 		const unlisten = listenSettings((settings) => {
+			initialSettings = settings;
 			shortcut = settings?.basic.keyboardShortcut ?? "";
 			summaryShortcut = settings?.basic.keyboardShortcutForSummary ?? "";
 			shortcutEnabled = settings?.basic.keyboardShortcutEnabled ?? false;
@@ -155,23 +207,16 @@ export default defineContentScript({
 			}
 			connect();
 			if (!isTopFrame) return;
-			const version = generation;
-			void importScript("content-shell")
-				.then(() => {
-					if (enabled && generation === version)
-						return window.__ptStartShell?.(options(version));
-				})
-				.then((handle) => {
-					if (!handle) return;
-					if (!enabled || generation !== version || runtime) handle.dispose();
-					else shell = handle;
-				})
-				.catch((error) =>
-					console.error("Unable to start PairTranslate controls", error),
-				);
+			void startShell();
 		});
 		const firstKey = (event: KeyboardEvent) => {
-			if (!isTopFrame || !enabled || shell || runtime || !shortcutEnabled)
+			if (
+				!isTopFrame ||
+				!enabled ||
+				shell ||
+				runtime ||
+				(!shortcutEnabled && !summaryShortcutEnabled)
+			)
 				return;
 			if (
 				summaryShortcutEnabled &&
@@ -180,10 +225,19 @@ export default defineContentScript({
 				event.preventDefault();
 				event.stopPropagation();
 				void activate({ kind: "summary" });
-			} else if (matchesKeyboardShortcut(event, shortcut)) {
+			} else if (shortcutEnabled && matchesKeyboardShortcut(event, shortcut)) {
 				event.preventDefault();
 				event.stopPropagation();
-				void activate({ kind: "event", event });
+				const inInput =
+					event.target instanceof Element &&
+					event.target.closest(
+						"input,textarea,[contenteditable]:not([contenteditable='false'])",
+					);
+				void activate(
+					inInput && initialSettings?.basic.inputTranslateEnabled
+						? { kind: "event", event }
+						: { kind: "translate" },
+				);
 			}
 		};
 		document.addEventListener("keydown", firstKey, true);
@@ -195,7 +249,7 @@ export default defineContentScript({
 			if (isTopFrame && message.type === PAGE_TRANSLATION_MESSAGE) {
 				if (message.action === "inspect") {
 					void Promise.resolve(
-						runtime?.command?.({ kind: "inspect" }) ?? {
+						shell?.command?.({ kind: "inspect" }) ?? {
 							sections: 0,
 							detached: 0,
 							batches: 0,
@@ -259,6 +313,14 @@ export default defineContentScript({
 			return true;
 		};
 		browser.runtime.onMessage.addListener(messageListener);
+		const translateCommand = (event: Event) => {
+			if (enabled)
+				void activate({
+					kind: "translate",
+					enabled: (event as CustomEvent<boolean | undefined>).detail,
+				});
+		};
+		window.addEventListener(CONTENT_TRANSLATE_EVENT, translateCommand);
 		const pageShow = (event: PageTransitionEvent) => {
 			if (event.persisted && enabled) connect();
 		};
@@ -270,6 +332,7 @@ export default defineContentScript({
 			unlisten();
 			port?.disconnect();
 			browser.runtime.onMessage.removeListener(messageListener);
+			window.removeEventListener(CONTENT_TRANSLATE_EVENT, translateCommand);
 			window.removeEventListener("pageshow", pageShow);
 		});
 	},

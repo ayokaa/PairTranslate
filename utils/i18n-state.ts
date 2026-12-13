@@ -12,10 +12,22 @@ const [activeMessages, setActiveMessages] = createSignal<MessageBundle | null>(
 
 let localeLoadSeq = 0;
 
+const sharedBundles = () => {
+	if (typeof window === "undefined") return bundleCache;
+	window.__ptLocaleBundles ??= new Map();
+	return window.__ptLocaleBundles;
+};
+
+declare global {
+	interface Window {
+		__ptLocaleBundles?: Map<Exclude<UiLocale, "auto">, MessageBundle>;
+	}
+}
+
 async function loadLocaleBundle(
 	locale: Exclude<UiLocale, "auto">,
 ): Promise<MessageBundle | null> {
-	const cached = bundleCache.get(locale);
+	const cached = sharedBundles().get(locale);
 	if (cached) return cached;
 
 	if (typeof browser?.runtime?.getURL !== "function") {
@@ -27,7 +39,7 @@ async function loadLocaleBundle(
 		const response = await fetch(url);
 		if (!response.ok) return null;
 		const parsed = (await response.json()) as MessageBundle;
-		bundleCache.set(locale, parsed);
+		sharedBundles().set(locale, parsed);
 		return parsed;
 	} catch {
 		return null;

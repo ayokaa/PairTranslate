@@ -2,14 +2,22 @@ import type { JSX } from "solid-js";
 import { render } from "solid-js/web";
 import { DATA_CONTAINER, DATA_STYLE } from "~/utils/constants";
 
+declare global {
+	interface Window {
+		__ptDocumentStyles?: Map<
+			string,
+			{ element: HTMLStyleElement; users: number }
+		>;
+	}
+}
+
 export const mountOverlay = (
 	app: () => JSX.Element,
 	options: { onError?: (error: unknown) => void; signal?: AbortSignal } = {},
 ) => {
 	let active = true;
-	let frame: number | undefined;
 	let solidDispose: (() => void) | undefined;
-	let documentStyle: HTMLStyleElement | undefined;
+	let releaseDocumentStyle: (() => void) | undefined;
 	const container = document.createElement("div");
 	container.style.display = "contents";
 	container.setAttribute(DATA_CONTAINER, "");
@@ -29,27 +37,38 @@ export const mountOverlay = (
 	void stylePromise.then(
 		([documentCss, shadowCss]: [string, string]) => {
 			if (!active) return;
-			frame = requestAnimationFrame(() => {
-				frame = undefined;
-				if (!active) return;
-				if (documentCss) {
-					documentStyle = document.createElement("style");
-					documentStyle.textContent = documentCss;
-					documentStyle.setAttribute(DATA_STYLE, "");
-					document.head.appendChild(documentStyle);
+			if (documentCss) {
+				window.__ptDocumentStyles ??= new Map();
+				const styles = window.__ptDocumentStyles;
+				let shared = styles.get(documentCss);
+				if (!shared) {
+					const element = document.createElement("style");
+					element.textContent = documentCss;
+					element.setAttribute(DATA_STYLE, "");
+					document.head.appendChild(element);
+					shared = { element, users: 0 };
+					styles.set(documentCss, shared);
 				}
-				const shadowStyle = document.createElement("style");
-				shadowStyle.textContent = shadowCss;
-				shadowStyle.setAttribute(DATA_STYLE, "");
-				root.appendChild(shadowStyle);
-				document.body.appendChild(container);
-				try {
-					solidDispose = render(app, root);
-				} catch (error) {
-					dispose();
-					options.onError?.(error);
-				}
-			});
+				shared.users++;
+				const entry = shared;
+				releaseDocumentStyle = () => {
+					if (--entry.users === 0) {
+						entry.element.remove();
+						styles.delete(documentCss);
+					}
+				};
+			}
+			const shadowStyle = document.createElement("style");
+			shadowStyle.textContent = shadowCss;
+			shadowStyle.setAttribute(DATA_STYLE, "");
+			root.appendChild(shadowStyle);
+			document.body.appendChild(container);
+			try {
+				solidDispose = render(app, root);
+			} catch (error) {
+				dispose();
+				options.onError?.(error);
+			}
 		},
 		(error) => {
 			dispose();
@@ -60,10 +79,9 @@ export const mountOverlay = (
 		if (!active) return;
 		active = false;
 		options.signal?.removeEventListener("abort", abort);
-		if (frame !== undefined) cancelAnimationFrame(frame);
 		solidDispose?.();
 		container.remove();
-		documentStyle?.remove();
+		releaseDocumentStyle?.();
 	}
 	return dispose;
 };

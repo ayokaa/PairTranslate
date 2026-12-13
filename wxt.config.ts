@@ -34,6 +34,8 @@ export default defineConfig({
 				resources: [
 					"content-shell.js",
 					"content-runtime.js",
+					"content-math.js",
+					"content-markdown.js",
 					"katex/*",
 					"icons/*",
 					"iframe.html",

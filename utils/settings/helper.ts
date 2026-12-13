@@ -33,13 +33,12 @@ export function listenEnabled(callback: (enabled: boolean) => void) {
 	return () => browser.storage.onChanged.removeListener(listener);
 }
 
-export function listenSettings(callback: (settings: s.SettingsSchema) => void) {
+export function listenSettings(
+	callback: (settings: s.SettingsSchema) => void,
+	initialSettings?: s.SettingsSchema,
+) {
 	let changed = false;
 	let active = true;
-	browser.storage.local.get([STORAGE_KEYS.settings], (res) => {
-		const settings = res[STORAGE_KEYS.settings] as s.SettingsSchema;
-		if (!changed && active) callback(settings);
-	});
 
 	const listener = (
 		changes: {
@@ -58,6 +57,12 @@ export function listenSettings(callback: (settings: s.SettingsSchema) => void) {
 	};
 
 	browser.storage.onChanged.addListener(listener);
+	if (initialSettings) callback(initialSettings);
+	else
+		browser.storage.local.get([STORAGE_KEYS.settings], (res) => {
+			const settings = res[STORAGE_KEYS.settings] as s.SettingsSchema;
+			if (!changed && active) callback(settings);
+		});
 	return () => {
 		active = false;
 		browser.storage.onChanged.removeListener(listener);

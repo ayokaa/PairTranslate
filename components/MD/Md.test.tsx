@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { render } from "solid-js/web";
 import type { InlineTokenMap } from "~/utils/markdown";
-import { Md } from "./Md";
+import { Md } from "./Markdown";
 
 let host: HTMLDivElement;
 let dispose: (() => void) | undefined;

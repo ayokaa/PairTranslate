@@ -20,6 +20,7 @@ import {
 	type ModelSelectionSettings,
 	snapshotModelSelection,
 } from "~/utils/settings/model-selection";
+import { sharedTranslationRequest } from "~/utils/translation-requests";
 import {
 	shouldSkipSameLanguage,
 	type TranslationResponse,
@@ -121,7 +122,9 @@ export function createBatchTranslation(
 		srcLang: () => string | undefined;
 		dstLang: () => string;
 		thinCache?: boolean;
-		takeCached?: () => TranslationResponse<string[]> | undefined;
+		takeCached?: () => TranslationResponse<string[]> | null | undefined;
+		cacheEnabled?: () => boolean;
+		requestScope?: () => string;
 		/** Prepare context only when the batch cannot be served from cache. */
 		beforeTranslate?: () => Promise<unknown>;
 		ctx?: () => Record<string, unknown>;
@@ -266,7 +269,10 @@ export function createBatchTranslation(
 			cleanCache,
 			thinCache,
 		};
-		const cached = !cleanCache && options.takeCached?.();
+		const cached = cleanCache ? undefined : options.takeCached?.();
+		const beforeTranslate = options.beforeTranslate;
+		const cacheEnabled = options.cacheEnabled?.() ?? true;
+		const requestScope = options.requestScope?.();
 		if (cached) {
 			applyResponse(cached, texts);
 			return;
@@ -289,13 +295,18 @@ export function createBatchTranslation(
 					setAllSkipped(texts.length);
 					return;
 				}
-				if (options.beforeTranslate && !cleanCache) {
-					const cached = await window.rpc.cachedUnary(
-						ctx(),
-						requestOptions,
-						texts,
-						abortController.signal,
-					);
+				if (beforeTranslate && !cleanCache && cacheEnabled && cached !== null) {
+					let cached: TranslationResponse<string[]> | null = null;
+					try {
+						cached = await window.rpc.cachedUnary(
+							ctx(),
+							requestOptions,
+							texts,
+							abortController.signal,
+						);
+					} catch {
+						// A failed cache preflight must still allow normal translation.
+					}
 					if (abortController.signal.aborted) return;
 					if (cached) {
 						applyResponse(cached, texts);
@@ -306,13 +317,23 @@ export function createBatchTranslation(
 					modelRequest.modelId,
 					modelRequest.fallback?.modelId,
 				);
-				await options.beforeTranslate?.();
+				await beforeTranslate?.();
 				if (abortController.signal.aborted) return;
-				const resp = await window.rpc.unary(
-					ctx(),
-					requestOptions,
-					texts,
+				const resp = await sharedTranslationRequest(
+					{
+						context: ctx(),
+						options: requestOptions,
+						texts,
+						scope: requestScope,
+					},
 					abortController.signal,
+					(request, signal) =>
+						window.rpc.unary(
+							request.context,
+							request.options,
+							request.texts,
+							signal,
+						),
 				);
 				if (!abortController.signal.aborted) applyResponse(resp, texts);
 			} catch (e) {
