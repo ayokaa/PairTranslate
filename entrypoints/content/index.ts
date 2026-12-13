@@ -1,6 +1,9 @@
 import { browser, defineContentScript } from "#imports";
 import { matchesKeyboardShortcut } from "~/hooks/keyboard-shortcut";
-import { WEB_ADAPTATION_MESSAGE } from "~/utils/constants";
+import {
+	TRANSLATION_ACTIVITY_EVENT,
+	WEB_ADAPTATION_MESSAGE,
+} from "~/utils/constants";
 import {
 	createFrameTranslationStateMessage,
 	FRAME_TRANSLATION_PORT_NAME,
@@ -18,6 +21,7 @@ import {
 	CONTENT_TRANSLATE_EVENT,
 	CONTENT_TRANSLATION_STATE_EVENT,
 	PAGE_TRANSLATION_MESSAGE,
+	PAGE_TRANSLATION_PORT,
 } from "./runtime-api";
 
 export default defineContentScript({
@@ -40,6 +44,46 @@ export default defineContentScript({
 		let summaryShortcut = "";
 		let shortcutEnabled = false;
 		let summaryShortcutEnabled = false;
+		const pageStatus = () => ({
+			enabled,
+			translated,
+			running: window.__ptProgress?.requests.size ?? 0,
+			failed: document.querySelectorAll("[data-pt-error]").length,
+			modelId: window.__ptProgress?.modelId,
+		});
+		const statusPorts = new Set<ReturnType<typeof browser.tabs.connect>>();
+		const statusConnect: Parameters<
+			typeof browser.runtime.onConnect.addListener
+		>[0] = (statusPort) => {
+			if (!isTopFrame || statusPort.name !== PAGE_TRANSLATION_PORT) return;
+			statusPorts.add(statusPort);
+			let active = true;
+			const send = () =>
+				queueMicrotask(() => {
+					if (active) {
+						try {
+							statusPort.postMessage(pageStatus());
+						} catch {
+							/* Popup closed. */
+						}
+					}
+				});
+			window.addEventListener(CONTENT_TRANSLATION_STATE_EVENT, send);
+			window.addEventListener(TRANSLATION_ACTIVITY_EVENT, send);
+			statusPort.onDisconnect.addListener(() => {
+				active = false;
+				statusPorts.delete(statusPort);
+				window.removeEventListener(CONTENT_TRANSLATION_STATE_EVENT, send);
+				window.removeEventListener(TRANSLATION_ACTIVITY_EVENT, send);
+			});
+			send();
+		};
+		browser.runtime.onConnect.addListener(statusConnect);
+		ctx.onInvalidated(() => {
+			browser.runtime.onConnect.removeListener(statusConnect);
+			for (const statusPort of statusPorts) statusPort.disconnect();
+			statusPorts.clear();
+		});
 		const pending: ContentAction[] = [];
 		const importScript = (name: "content-shell" | "content-runtime") =>
 			import(/* @vite-ignore */ browser.runtime.getURL(`/${name}.js`));
@@ -263,7 +307,7 @@ export default defineContentScript({
 					return true;
 				}
 				if (message.action === "query") {
-					respond({ enabled, translated });
+					respond(pageStatus());
 					return;
 				}
 				if (!enabled) {
@@ -275,8 +319,8 @@ export default defineContentScript({
 						? { kind: "summary" }
 						: { kind: "translate", enabled: message.enabled };
 				void activate(action).then(
-					() => respond({ enabled, translated }),
-					() => respond({ enabled, translated, error: "failed" }),
+					() => respond(pageStatus()),
+					() => respond({ ...pageStatus(), error: "failed" }),
 				);
 				return true;
 			}

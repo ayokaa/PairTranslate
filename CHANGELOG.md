@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Put current-page translation and restoration on the popup home screen, separate the extension switch from site automation, and stream actual page status while the popup is open. Fit text input, submission, results and copying in the standalone window, with history loaded on demand and wide screens arranged side by side.
+
 - Save settings through one background coordinator with field updates and stable collection identifiers. Preserve concurrent edits across extension pages and website adaptation, serialize per-URL state updates, and show confirmed save failures with retry and recovery.
 
 - Keep page translation in the ready browsing controls, retain its paragraphs while opening translation panels or summaries, and share progress and document styles across those views. Load Markdown and math renderers only when formatted output needs them.

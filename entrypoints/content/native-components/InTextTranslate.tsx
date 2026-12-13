@@ -438,6 +438,8 @@ export const TranslationRender = (props: TranslationRenderProps) => {
 					>
 						<button
 							type="button"
+							data-pt-error={props.error ? "" : undefined}
+							title={props.error}
 							aria-label={t("actions.translationActions")}
 							disabled={props.loading}
 							on:mouseenter={createTooltip}

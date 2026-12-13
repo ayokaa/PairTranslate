@@ -18,12 +18,15 @@ export function fixture(
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>body{margin:24px;font:16px/1.3 sans-serif}p{margin:8px 0}</style></head><body><main>${Array.from({ length: count }, (_, i) => `<p data-source="${start + i}">Article ${start + i} contains a short paragraph for the translation benchmark.</p>`).join("")}</main>${Array.from({ length: frames }, (_, i) => `<iframe src="${origin}/frame?start=${start + i + 1}" width="400" height="100"></iframe>`).join("")}</body></html>`;
 }
 
-export async function launch(extension) {
+export async function launch(extension, options = {}) {
 	const context = await chromium.launchPersistentContext("", {
 		executablePath: process.env.PT_CHROMIUM,
-		headless: true,
+		headless: options.headless ?? true,
 		channel: "chromium",
-		viewport: { width: 1280, height: 800 },
+		viewport:
+			options.viewport === undefined
+				? { width: 1280, height: 800 }
+				: options.viewport,
 		locale: "zh-CN",
 		args: [
 			"--no-sandbox",

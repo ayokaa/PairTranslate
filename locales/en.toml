@@ -30,6 +30,32 @@ system = "System"
 openOptions = "More settings"
 openTranslatorWindow = "Open translator pop-up"
 
+[popup.page]
+title = "Current page"
+extension = "Extension"
+translate = "Translate this page"
+restore = "Restore original"
+enableAndTranslate = "Enable and translate"
+ready = "Ready to translate"
+translating = "Translating"
+bilingual = "Bilingual view"
+translated = "Translation only"
+partialError = "Some paragraphs failed. Use their translation menu to retry."
+disabled = "Extension is off"
+unavailable = "This browser page does not support translation."
+failed = "The page could not be updated. Try again."
+autoTranslate = "Automatically translate this site"
+siteSettings = "Site settings"
+back = "Back to current page"
+configureModel = "Configure a translation model"
+usingFallback = "Using fallback model"
+
+[translatorWindow.layout]
+result = "Translation"
+retry = "Retry translation"
+history = "Show history"
+hideHistory = "Hide history"
+
 [popup.webAdaptation]
 run = "Adapt this page"
 running = "Analyzing page..."
@@ -77,6 +103,7 @@ toggleMarkdown = "Toggle Markdown rendering"
 
 [translatorWindow.messages]
 copyFailed = "Copy failed"
+historyFailed = "Translation history could not be saved"
 
 # Common UI Elements
 

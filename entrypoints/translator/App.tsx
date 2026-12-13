@@ -1,16 +1,14 @@
 import { trackStore } from "@solid-primitives/deep";
 import {
-	Brain,
-	Clock3,
 	Copy,
 	FileText,
 	History,
 	Languages,
 	LayoutPanelLeft,
-	Sparkles,
 	TextCursorInput,
 } from "lucide-solid";
 import {
+	batch,
 	createEffect,
 	createMemo,
 	createSignal,
@@ -27,6 +25,7 @@ import { ScrollableReasoning } from "~/components/Reasoning";
 import { Select, type SelectOption } from "~/components/Select";
 import { SettingsRecoveryBanner } from "~/components/SettingsRecoveryBanner";
 import { thinkingBudgetOptions } from "~/components/settings/ModelSelectionFields";
+import { QuickModelSelect } from "~/components/settings/QuickModelSelect";
 import { SettingsProvider, useSettings } from "~/hooks/settings";
 import { createTheme } from "~/hooks/theme";
 import { createTranslation } from "~/hooks/translation";
@@ -58,12 +57,6 @@ import {
 } from "~/utils/sidebar-storage";
 import { getThemeClass } from "~/utils/theme";
 
-const FullScreenLoading = () => (
-	<div class="w-full h-full flex items-center justify-center">
-		<Loading size="xl" />
-	</div>
-);
-
 const SidebarContent = () => {
 	const settingsCtx = useSettings();
 	const theme = createTheme();
@@ -78,11 +71,14 @@ const SidebarContent = () => {
 	});
 
 	const [inputText, setInputText] = createSignal("");
-	navigator.clipboard?.readText().then((clipText) => {
-		if (inputText().trim().length === 0 && clipText.trim().length > 0) {
-			setInputText(clipText);
-		}
-	});
+	navigator.clipboard
+		?.readText()
+		.then((clipText) => {
+			if (inputText().trim().length === 0 && clipText.trim().length > 0) {
+				setInputText(clipText);
+			}
+		})
+		.catch(() => {});
 
 	const [submittedText, setSubmittedText] = createSignal("");
 	const [error, setError] = createSignal<string>();
@@ -93,6 +89,12 @@ const SidebarContent = () => {
 	const [targetLang, setTargetLang] = createSignal(initialTargetLang);
 	const [lastHistoryKey, setLastHistoryKey] = createSignal<string>();
 	const [renderMarkdown, setRenderMarkdown] = createSignal(false);
+	const [historyOpen, setHistoryOpen] = createSignal(false);
+	const toggleHistory = async () => {
+		const next = !historyOpen();
+		setHistoryOpen(next);
+		if (next) setHistory(await loadSidebarHistory());
+	};
 
 	const modelOptions = createMemo<SelectOption[]>(() => {
 		trackStore(settingsCtx.settings.services);
@@ -161,8 +163,6 @@ const SidebarContent = () => {
 		if (storedSettings.targetLang) {
 			setTargetLang(storedSettings.targetLang);
 		}
-		const storedHistory = await loadSidebarHistory();
-		setHistory(storedHistory);
 	});
 
 	const persistModel = async (
@@ -173,16 +173,6 @@ const SidebarContent = () => {
 			model: selection,
 			targetLang: targetLang(),
 		});
-	};
-
-	const persistModelId = async (value: string) => {
-		await persistModel(
-			selectModelSelection(
-				settingsCtx.settings.services,
-				resolvedModel(),
-				value || undefined,
-			),
-		);
 	};
 
 	const persistThinkingBudget = async (value: string) => {
@@ -220,41 +210,36 @@ const SidebarContent = () => {
 			// Same content: rerun and clear cache via retry
 			retry();
 		} else {
-			setLastHistoryKey("");
 			setSubmittedText(text);
 		}
 	};
 
-	const loadHistoryItem = (item: SidebarHistoryItem) => {
-		setInputText(item.text);
-		setSubmittedText(item.text);
-		setLastHistoryKey(
-			`${item.text}|${item.modelId ?? ""}|${item.targetLang ?? targetLang()}`,
-		);
-		setError(undefined);
-		if (item.modelId) {
-			setSelectedModel(
-				selectModelSelection(
-					settingsCtx.settings.services,
-					resolvedModel(),
-					item.modelId,
-				),
+	const loadHistoryItem = (item: SidebarHistoryItem) =>
+		batch(() => {
+			setInputText(item.text);
+			setSubmittedText(item.text);
+			setLastHistoryKey(
+				`${item.text}|${item.modelId ?? ""}|${item.targetLang ?? targetLang()}`,
 			);
-		}
-		if (item.targetLang) {
-			setTargetLang(item.targetLang);
-		}
-	};
+			setError(undefined);
+			if (item.modelId) {
+				setSelectedModel(
+					selectModelSelection(
+						settingsCtx.settings.services,
+						resolvedModel(),
+						item.modelId,
+					),
+				);
+			}
+			if (item.targetLang) {
+				setTargetLang(item.targetLang);
+			}
+		});
 
 	const clearHistoryState = async () => {
 		await clearSidebarHistory();
 		setHistory([]);
 	};
-
-	const modelPlaceholder = () =>
-		modelOptions().length === 0
-			? t("settings.translation.noModel")
-			: t("translatorWindow.placeholders.model");
 
 	createEffect(() => {
 		const text = translation();
@@ -269,6 +254,7 @@ const SidebarContent = () => {
 		if (!submitted) return;
 		const historyKey = `${submitted}|${resolvedModelId() || ""}|${targetLang()}`;
 		if (lastHistoryKey() === historyKey) return;
+		setLastHistoryKey(historyKey);
 		void (async () => {
 			const updatedHistory = await addSidebarHistoryEntry({
 				text: submitted,
@@ -277,8 +263,7 @@ const SidebarContent = () => {
 				targetLang: targetLang(),
 			});
 			setHistory(updatedHistory);
-			setLastHistoryKey(historyKey);
-		})();
+		})().catch(() => setError(t("translatorWindow.messages.historyFailed")));
 	});
 
 	const handleInputKeyDown: JSX.EventHandlerUnion<
@@ -294,251 +279,254 @@ const SidebarContent = () => {
 	};
 
 	return (
-		<div class="min-h-screen bg-base-200">
-			<div class="mx-auto flex max-w-5xl flex-col gap-4 p-4 pb-6">
-				<SettingsRecoveryBanner />
-				<header class="flex items-center justify-between gap-3 rounded-box bg-base-100/80 px-4 py-3">
-					<div class="flex items-center gap-2 text-base-content">
-						<LayoutPanelLeft size={18} />
-						<div class="text-lg font-semibold">
-							{t("translatorWindow.title.main")}
-						</div>
-					</div>
-					<div class="flex items-center gap-2 text-xs uppercase tracking-wide text-base-content/70">
-						<Sparkles size={14} />
-						<span>{languageLabel()}</span>
-					</div>
-				</header>
-
-				<div class="grid grid-cols-1 gap-6 md:grid-cols-2 md:items-start">
-					<div class="flex flex-col gap-4">
-						<div class="rounded-box bg-base-100 p-4">
-							<div class="grid gap-3 sm:grid-cols-2">
-								<div class="flex flex-col gap-1">
-									<span class="text-xs font-semibold uppercase tracking-wide text-base-content/70">
-										{t("common.selectModel")}
-									</span>
-									<Select
-										class="w-full"
-										options={modelOptions()}
-										value={resolvedModelId() ?? ""}
-										placeholder={modelPlaceholder()}
-										onChange={(event) =>
-											persistModelId(event.currentTarget.value)
-										}
-										size="sm"
-									/>
-								</div>
-								<Show
-									when={
-										getSupportedThinkingBudgets(resolvedLLMModel()?.model)
-											.length > 0
-									}
-								>
-									<div class="flex flex-col gap-1">
-										<span class="text-xs font-semibold uppercase tracking-wide text-base-content/70">
-											{t("settings.modelSelection.thinkingBudget")}
-										</span>
-										<Select
-											class="w-full"
-											options={thinkingBudgetOptions(
-												getSupportedThinkingBudgets(resolvedLLMModel()?.model),
-											)}
-											value={
-												resolveThinkingBudget(
-													settingsCtx.settings.services,
-													resolvedModel(),
-												) ?? ""
-											}
-											onChange={(event) =>
-												void persistThinkingBudget(event.currentTarget.value)
-											}
-											size="sm"
-										/>
-									</div>
-								</Show>
-								<div class="flex flex-col gap-1">
-									<span class="text-xs font-semibold uppercase tracking-wide text-base-content/70">
-										{t("settings.translation.targetLanguage")}
-									</span>
-									<Select
-										class="w-full"
-										options={SUPPORTED_LANGUAGES.map((lang) => ({
-											value: lang.code,
-											label: lang.nativeName,
-										}))}
-										value={targetLang()}
-										onChange={(event) =>
-											persistTargetLang(event.currentTarget.value)
-										}
-										size="sm"
-									/>
-								</div>
-							</div>
-						</div>
-
-						<div class="rounded-box bg-base-100 p-4">
-							<div class="flex flex-col gap-2">
-								<div class="flex items-center gap-2">
-									<TextCursorInput size={12} />
-									{t("translatorWindow.title.inputBox")}
-								</div>
-								<textarea
-									class="textarea w-full rounded-box bg-base-100 text-base border-0 focus:outline-none"
-									rows={6}
-									value={inputText()}
-									placeholder={t("translatorWindow.placeholders.input")}
-									onInput={(event) => setInputText(event.currentTarget.value)}
-									onKeyDown={handleInputKeyDown}
-									autofocus
-								/>
-								<div class="flex items-center justify-between">
-									<div class="flex items-center gap-2 text-xs uppercase tracking-wide text-base-content/70">
-										<Clock3 size={14} />
-										<span>{languageLabel()}</span>
-									</div>
-									<div class="flex items-center gap-3">
-										<Button
-											variant="primary"
-											size="sm"
-											on:click={handleTranslate}
-											disabled={
-												translateResult.streaming || inputText().length === 0
-											}
-										>
-											{translateResult.streaming ? (
-												<>
-													<Loading size="xs" />
-													{translateResult.len}
-												</>
-											) : (
-												<>
-													<Languages size={16} />
-													{t("translatorWindow.actions.translate")}
-												</>
-											)}
-											{submitShortcutKeys.map((key) => (
-												<span class="kbd kbd-xs border-none">{key}</span>
-											))}
-										</Button>
-									</div>
-								</div>
-								<Show when={error()}>
-									<span class="text-error text-sm">{error()}</span>
-								</Show>
-							</div>
-						</div>
-					</div>
-
-					<div class="rounded-box bg-base-100 p-4">
-						<div class="flex items-center justify-between text-xs uppercase tracking-wide text-base-content/70 mb-2 gap-2">
-							<div class="flex items-center gap-2">
-								<Languages size={14} />
-								{t("translatorWindow.actions.translate")}
-							</div>
-							<div class="flex items-center gap-2">
-								<Button
-									class="btn-circle tooltip tooltip-left"
-									size="xs"
-									variant={renderMarkdown() ? "primary" : "ghost"}
-									on:click={() => setRenderMarkdown((prev) => !prev)}
-									data-tip={t("translatorWindow.controls.toggleMarkdown")}
-								>
-									<FileText size={14} />
-								</Button>
-								<Button
-									class="btn-circle tooltip tooltip-left"
-									size="xs"
-									variant="ghost"
-									disabled={!translation()}
-									on:click={() => {
-										const text = translation();
-										if (!text) return;
-										navigator.clipboard?.writeText(text).catch(() => {
-											setError(t("translatorWindow.messages.copyFailed"));
-										});
-									}}
-									data-tip={t("translatorWindow.controls.copy")}
-								>
-									<Copy size={14} />
-								</Button>
-							</div>
-						</div>
-						<div class="bg-base-200 text-md rounded-box p-3 whitespace-pre-wrap max-h-96 overflow-auto">
-							<Show
-								when={renderMarkdown() && translation()}
-								fallback={
-									translation() ? (
-										translation()
-									) : (
-										<span class="text-base-content/60">
-											{t("translatorWindow.placeholders.result")}
-										</span>
-									)
-								}
-							>
-								<MdStyled text={translation() || ""} />
-							</Show>
-						</div>
-						<Show when={reasoning()}>
-							{(text) => (
-								<div class="rounded-box bg-base-100 p-3">
-									<div class="mb-1 flex items-center gap-2 text-xs uppercase tracking-wide text-base-content/70">
-										<Brain size={12} />
-										<span>{t("translatorWindow.thinking.title")}</span>
-									</div>
-									<ScrollableReasoning text={text()} />
-								</div>
+		<div class="relative flex h-dvh min-h-0 flex-col gap-3 overflow-hidden bg-base-200 p-3 text-base-content">
+			<SettingsRecoveryBanner class="text-xs" />
+			<header class="flex shrink-0 items-center justify-between gap-2">
+				<h1 class="flex items-center gap-2 text-base font-semibold">
+					<LayoutPanelLeft size={18} />
+					{t("translatorWindow.title.main")}
+				</h1>
+				<span class="min-w-0 truncate text-xs text-base-content/65">
+					{languageLabel()}
+				</span>
+			</header>
+			<div class="grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(0,0.7fr)] gap-2">
+				<QuickModelSelect
+					services={settingsCtx.settings.services}
+					value={resolvedModel()}
+					onChange={(selection) => void persistModel(selection)}
+				/>
+				<label class="flex min-w-0 flex-col gap-1">
+					<span class="text-xs text-base-content/70">
+						{t("settings.translation.targetLanguage")}
+					</span>
+					<Select
+						class="w-full min-w-0"
+						aria-label={t("settings.translation.targetLanguage")}
+						options={SUPPORTED_LANGUAGES.map((lang) => ({
+							value: lang.code,
+							label: lang.nativeName,
+						}))}
+						value={targetLang()}
+						onChange={(event) =>
+							void persistTargetLang(event.currentTarget.value)
+						}
+						size="sm"
+					/>
+				</label>
+				<Show
+					when={
+						getSupportedThinkingBudgets(resolvedLLMModel()?.model).length > 0
+					}
+				>
+					<label class="col-span-2 flex items-center justify-between gap-2 text-xs">
+						<span>{t("settings.modelSelection.thinkingBudget")}</span>
+						<Select
+							class="w-36"
+							aria-label={t("settings.modelSelection.thinkingBudget")}
+							options={thinkingBudgetOptions(
+								getSupportedThinkingBudgets(resolvedLLMModel()?.model),
 							)}
+							value={
+								resolveThinkingBudget(
+									settingsCtx.settings.services,
+									resolvedModel(),
+								) ?? ""
+							}
+							onChange={(event) =>
+								void persistThinkingBudget(event.currentTarget.value)
+							}
+							size="xs"
+						/>
+					</label>
+				</Show>
+			</div>
+			<Show when={error()}>
+				<p
+					class="max-h-20 shrink-0 overflow-y-auto wrap-break-word text-sm text-error"
+					role="alert"
+				>
+					{error()}
+				</p>
+			</Show>
+			<div class="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,0.9fr)_minmax(0,1.1fr)] gap-3 md:grid-cols-2 md:grid-rows-1">
+				<section class="flex min-h-0 flex-col gap-2 rounded-box border border-base-300 bg-base-100 p-3">
+					<label
+						for="translator-input"
+						class="flex items-center gap-2 text-sm font-medium"
+					>
+						<TextCursorInput size={14} />
+						{t("translatorWindow.title.inputBox")}
+					</label>
+					<textarea
+						id="translator-input"
+						class="textarea min-h-0 w-full flex-1 resize-none border-base-300 bg-base-100 text-sm focus:outline-primary"
+						value={inputText()}
+						placeholder={t("translatorWindow.placeholders.input")}
+						onInput={(event) => setInputText(event.currentTarget.value)}
+						onKeyDown={handleInputKeyDown}
+						autofocus
+					/>
+					<Button
+						class="shrink-0"
+						variant="primary"
+						size="sm"
+						onClick={handleTranslate}
+						disabled={
+							translateResult.streaming || inputText().trim().length === 0
+						}
+						data-testid="translator-submit"
+					>
+						<Languages size={16} />
+						{translateResult.streaming ? (
+							<Loading size="xs" />
+						) : (
+							t("translatorWindow.actions.translate")
+						)}
+						{submitShortcutKeys.map((key) => (
+							<span class="kbd kbd-xs border-none">{key}</span>
+						))}
+					</Button>
+				</section>
+				<section
+					class="flex min-h-0 flex-col gap-2 rounded-box border border-base-300 bg-base-100 p-3"
+					aria-busy={translateResult.loading}
+				>
+					<div class="flex shrink-0 items-center justify-between gap-2">
+						<h2 class="text-sm font-medium">
+							{t("translatorWindow.layout.result")}
+						</h2>
+						<div class="flex items-center gap-1">
+							<Button
+								size="xs"
+								variant="ghost"
+								disabled={!submittedText() || translateResult.loading}
+								title={t("translatorWindow.layout.retry")}
+								aria-label={t("translatorWindow.layout.retry")}
+								onClick={() => retry()}
+							>
+								<Languages size={14} />
+							</Button>
+							<Button
+								size="xs"
+								variant={renderMarkdown() ? "primary" : "ghost"}
+								title={t("translatorWindow.controls.toggleMarkdown")}
+								aria-label={t("translatorWindow.controls.toggleMarkdown")}
+								aria-pressed={renderMarkdown()}
+								onClick={() => setRenderMarkdown((current) => !current)}
+							>
+								<FileText size={14} />
+							</Button>
+							<Button
+								size="xs"
+								variant="ghost"
+								disabled={!translation()}
+								title={t("translatorWindow.controls.copy")}
+								aria-label={t("translatorWindow.controls.copy")}
+								data-testid="translator-copy"
+								onClick={() => {
+									void navigator.clipboard
+										?.writeText(translation())
+										.catch(() =>
+											setError(t("translatorWindow.messages.copyFailed")),
+										);
+								}}
+							>
+								<Copy size={14} />
+							</Button>
+						</div>
+					</div>
+					<div
+						class="min-h-0 flex-1 overflow-auto whitespace-pre-wrap wrap-break-word rounded-box bg-base-200/60 p-3 text-sm"
+						data-testid="translator-result"
+						aria-live="polite"
+					>
+						<Show
+							when={renderMarkdown() && translation()}
+							fallback={
+								translation() || (
+									<span class="text-base-content/60">
+										{t("translatorWindow.placeholders.result")}
+									</span>
+								)
+							}
+						>
+							<MdStyled text={translation()} />
 						</Show>
 					</div>
-				</div>
-
-				<div class="rounded-box bg-base-100 p-4">
-					<div class="flex items-center justify-between gap-3 mb-3">
-						<div class="flex items-center gap-2">
-							<History size={16} />
-							<span class="text-base font-semibold">
-								{t("translatorWindow.history.title")}
-							</span>
-						</div>
+					<Show when={reasoning()}>
+						{(text) => (
+							<details class="max-h-32 shrink-0 overflow-auto rounded-box bg-base-200/50 p-2 text-xs">
+								<summary class="cursor-pointer font-medium">
+									{t("translatorWindow.thinking.title")}
+								</summary>
+								<ScrollableReasoning text={text()} />
+							</details>
+						)}
+					</Show>
+				</section>
+			</div>
+			<Button
+				class="shrink-0"
+				size="sm"
+				variant="ghost"
+				aria-expanded={historyOpen()}
+				aria-controls="translator-history"
+				onClick={() => void toggleHistory()}
+			>
+				<History size={14} />
+				{t(
+					historyOpen()
+						? "translatorWindow.layout.hideHistory"
+						: "translatorWindow.layout.history",
+				)}
+			</Button>
+			<Show when={historyOpen()}>
+				<section
+					id="translator-history"
+					class="absolute inset-x-3 bottom-14 z-10 max-h-[70dvh] overflow-auto rounded-box border border-base-300 bg-base-100 p-3 shadow-lg"
+				>
+					<header class="mb-3 flex items-center justify-between gap-2">
+						<h2 class="text-sm font-semibold">
+							{t("translatorWindow.history.title")}
+						</h2>
 						<Button
 							size="xs"
 							variant="ghost"
 							disabled={history().length === 0}
-							on:click={clearHistoryState}
+							onClick={clearHistoryState}
 						>
 							{t("translatorWindow.history.clear")}
 						</Button>
-					</div>
-
+					</header>
 					<Show
-						when={history().length > 0}
+						when={history().length}
 						fallback={
 							<p class="text-sm text-base-content/60">
 								{t("translatorWindow.history.empty")}
 							</p>
 						}
 					>
-						<div class="grid gap-2 sm:grid-cols-2 md:grid-cols-3">
+						<div class="grid gap-2 md:grid-cols-2">
 							<For each={history()}>
 								{(item) => (
 									<button
 										type="button"
-										class="w-full rounded-box bg-base-200/60 p-3 text-left transition hover:bg-primary/10"
-										onClick={[loadHistoryItem, item]}
+										class="rounded-box bg-base-200 p-3 text-left hover:bg-primary/10 focus-visible:outline-primary"
+										onClick={() => {
+											loadHistoryItem(item);
+											setHistoryOpen(false);
+										}}
 									>
-										<div class="flex items-center justify-between text-xs uppercase tracking-wide text-base-content/70">
-											<span>{new Date(item.createdAt).toLocaleString()}</span>
-											<span class="badge badge-ghost badge-sm">
-												{modelNameLookup().get(item.modelId ?? "") ||
-													t("settings.translation.noModel")}
-											</span>
-										</div>
-										<p class="mt-1 max-h-16 overflow-hidden text-sm font-medium text-base-content whitespace-pre-wrap">
-											{item.text}
+										<p
+											class="truncate text-xs text-base-content/65"
+											title={modelNameLookup().get(item.modelId ?? "")}
+										>
+											{modelNameLookup().get(item.modelId ?? "") ||
+												t("settings.translation.noModel")}
 										</p>
-										<p class="mt-1 max-h-16 overflow-hidden text-sm text-primary whitespace-pre-wrap">
+										<p class="line-clamp-2 text-sm font-medium">{item.text}</p>
+										<p class="mt-1 line-clamp-2 text-sm text-primary">
 											{item.translation}
 										</p>
 									</button>
@@ -546,26 +534,16 @@ const SidebarContent = () => {
 							</For>
 						</div>
 					</Show>
-				</div>
-			</div>
+				</section>
+			</Show>
 		</div>
-	);
-};
-
-const TranslatorApp = () => {
-	const settingsCtx = useSettings();
-
-	return (
-		<Show when={!settingsCtx.loading()} fallback={<FullScreenLoading />}>
-			<SidebarContent />
-		</Show>
 	);
 };
 
 export default () => {
 	return (
 		<SettingsProvider>
-			<TranslatorApp />
+			<SidebarContent />
 		</SettingsProvider>
 	);
 };
