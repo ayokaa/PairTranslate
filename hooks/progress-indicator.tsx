@@ -163,7 +163,8 @@ export function ProgressIndicatorProvider(props: { children: JSX.Element }) {
 						syncStatus();
 					}
 				} catch (error) {
-					console.debug("Fallback queue status subscription stopped", error);
+					if (!controller.signal.aborted && !subController.signal.aborted)
+						console.debug("Fallback queue status subscription stopped", error);
 				} finally {
 					void subscription.return?.();
 				}
@@ -188,7 +189,8 @@ export function ProgressIndicatorProvider(props: { children: JSX.Element }) {
 					syncStatus();
 				}
 			} catch (error) {
-				console.debug("Queue status subscription stopped", error);
+				if (!controller.signal.aborted)
+					console.debug("Queue status subscription stopped", error);
 			} finally {
 				void subscription.return?.();
 			}

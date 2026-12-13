@@ -712,7 +712,7 @@ export const restoreInlineMarkdown = (
 export const validateInlineTokens = (
 	source: string,
 	output: string,
-	tokens?: InlineTokenMap,
+	tokens?: Pick<InlineTokenMap, "size" | "has" | "keys">,
 ) => {
 	if (!tokens?.size) return undefined;
 	const seen = new Set<string>();

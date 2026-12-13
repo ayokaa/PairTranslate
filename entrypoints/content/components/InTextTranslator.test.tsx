@@ -42,7 +42,13 @@ mock.module("~/hooks/website-rule", () => ({
 	useWebsiteRule: () => websiteRule,
 }));
 mock.module("@/hooks/observer", () => ({
-	createNodeObserver: () => [() => {}, () => {}],
+	createNodeObserver: () => ({
+		stats: () => ({ sections: 0, detached: 0, waitingVisibility: 0 }),
+		observe: (_section: DOMSection, enter: () => void) => {
+			enter();
+			return () => {};
+		},
+	}),
 }));
 mock.module("~/utils/page-context", () => ({
 	getPageContext: () => ({ url: "https://example.com/article" }),

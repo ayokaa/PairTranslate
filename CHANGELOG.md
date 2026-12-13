@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Share paragraph ownership across visible and full-page translation. Automatically recover changed text, release empty batches and removed DOM nodes, and preserve surviving result indices without repeating their requests.
+
 - Load translation and summary capabilities on demand while keeping floating controls and the first shortcut available. Keep idle frames lightweight, run automatic language detection in the background, and load math styles only for rendered formulas. Cancel pending mounts on disable and dispatch the initial visible batch on the next frame.
 
 - Remove 21 unused components and legacy helpers while retaining active loading controls, model queues, migrations, and prompt templates.

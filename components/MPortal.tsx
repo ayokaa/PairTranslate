@@ -8,7 +8,10 @@ import {
 } from "solid-js";
 import { insert } from "solid-js/web";
 import { DATA_CONTAINER, DATA_HIDE, DATA_TRANSLATED } from "~/utils/constants";
+import { setTranslationText } from "~/utils/parser/mutation";
 import type { DOMSection } from "~/utils/parser/types";
+
+const translatedParents = new WeakMap<Element, number>();
 
 export function TranslateNodePortal(props: {
 	section: DOMSection;
@@ -43,13 +46,18 @@ export function TranslateNodePortal(props: {
 		}
 
 		insert(container, content);
+		translatedParents.set(parent, (translatedParents.get(parent) ?? 0) + 1);
 		parent.setAttribute(DATA_TRANSLATED, "");
 		parent.insertBefore(container, end.nextSibling);
 		observeMarginNoteLayout(parent);
 		props.ref?.(container);
 
 		onCleanup(() => {
-			parent.removeAttribute(DATA_TRANSLATED);
+			const count = (translatedParents.get(parent) ?? 1) - 1;
+			if (count === 0) {
+				translatedParents.delete(parent);
+				parent.removeAttribute(DATA_TRANSLATED);
+			} else translatedParents.set(parent, count);
 			container.remove();
 		});
 	});
@@ -90,7 +98,7 @@ function hideNodes(start: Node, end: Node | null) {
 			elements.push(el);
 		} else if (current instanceof Text) {
 			const originalText = current.data;
-			current.data = "";
+			setTranslationText(current, "");
 			const textNode = current;
 			texts.push([textNode, originalText]);
 		}
@@ -104,7 +112,7 @@ function hideNodes(start: Node, end: Node | null) {
 			el.removeAttribute(DATA_HIDE);
 		}
 		for (const [textNode, originalText] of texts) {
-			textNode.data = originalText;
+			if (textNode.data === "") setTranslationText(textNode, originalText);
 		}
 	};
 }

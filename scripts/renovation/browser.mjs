@@ -70,9 +70,17 @@ export async function launch(extension) {
 		await bootstrap.close();
 	}
 	const page = await context.newPage();
+	const errors = [];
+	page.on("pageerror", (error) =>
+		errors.push({ type: "pageerror", message: error.message }),
+	);
+	page.on("console", (message) => {
+		if (message.type() === "error")
+			errors.push({ type: "console", message: message.text() });
+	});
 	const session = await context.newCDPSession(page);
 	await session.send("Performance.enable");
-	return { context, page, session, worker, extensionId, unexpected };
+	return { context, page, session, worker, extensionId, unexpected, errors };
 }
 
 export async function configure(browser, changes = {}) {
@@ -355,4 +363,17 @@ export async function assertTranslations(page, expected) {
 export async function save(out, name, data) {
 	await mkdir(out, { recursive: true });
 	await writeFile(resolve(out, name), `${JSON.stringify(data, null, 2)}\n`);
+}
+
+export function pageMessage(browser, input) {
+	return browser.worker.evaluate(async (input) => {
+		const tab = (await chrome.tabs.query({})).find((tab) =>
+			tab.url?.startsWith("https://article.test/"),
+		);
+		return chrome.tabs.sendMessage(
+			tab.id,
+			{ type: "pair-translate:page-translation", ...input },
+			{ frameId: 0 },
+		);
+	}, input);
 }

@@ -15,6 +15,7 @@ import { waitRpc } from "~/utils/rpc/wxt-def";
 import { getSettings } from "~/utils/settings/helper";
 import { extractPageContent } from "~/utils/summary/extract";
 import { getSummaryFrameUrl, isSummaryDisabled } from "~/utils/summary/frame";
+import { getTranslationLifecycle } from "~/utils/translation-lifecycle";
 
 function replay(event: Event) {
 	const init = { bubbles: true, cancelable: true, composed: true };
@@ -75,6 +76,7 @@ export default defineUnlistedScript(() => {
 				dispose();
 			},
 			command: async (action) => {
+				if (action.kind === "inspect") return getTranslationLifecycle();
 				if (action.kind === "translate")
 					window.dispatchEvent(
 						new CustomEvent(CONTENT_TRANSLATE_EVENT, {

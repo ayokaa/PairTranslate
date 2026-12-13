@@ -193,6 +193,21 @@ export default defineContentScript({
 			if (!message || typeof message !== "object" || !("type" in message))
 				return;
 			if (isTopFrame && message.type === PAGE_TRANSLATION_MESSAGE) {
+				if (message.action === "inspect") {
+					void Promise.resolve(
+						runtime?.command?.({ kind: "inspect" }) ?? {
+							sections: 0,
+							detached: 0,
+							batches: 0,
+							emptyBatches: 0,
+							pending: 0,
+							running: 0,
+							misses: 0,
+							retainedMembers: 0,
+						},
+					).then(respond);
+					return true;
+				}
 				if (message.action === "query") {
 					respond({ enabled, translated });
 					return;
