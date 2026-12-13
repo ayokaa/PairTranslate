@@ -1,7 +1,7 @@
 import { trackStore } from "@solid-primitives/deep";
 import { ArrowRight } from "lucide-solid";
 import { createEffect, createMemo, createSignal, on } from "solid-js";
-import { createStore, reconcile, unwrap } from "solid-js/store";
+import { reconcile, unwrap } from "solid-js/store";
 import type z from "zod";
 import { ButtonGroup } from "~/components/settings/ButtonGroup";
 import { FormField } from "~/components/settings/FormField";
@@ -12,6 +12,7 @@ import { SectionResetButton } from "~/components/settings/SectionResetButton";
 import { SettingsCard } from "~/components/settings/SettingsCard";
 import { SettingsToggle } from "~/components/settings/SettingsToggle";
 import { useSettings } from "~/hooks/settings";
+import { useSettingsSection } from "~/hooks/settings-section";
 import { SUPPORTED_LANGUAGES } from "~/utils/constants";
 import { t } from "~/utils/i18n";
 import { generateTranslateSettings } from "~/utils/settings";
@@ -22,8 +23,9 @@ import {
 } from "~/utils/settings/services";
 
 export default (props: { navId: string }) => {
-	const { settings, setSettings } = useSettings();
-	const [localSettings, setLocalSettings] = createStore(settings.translate);
+	const { settings } = useSettings();
+	const { localSettings, setLocalSettings, saveSettings } =
+		useSettingsSection("translate");
 
 	const [lLMOptions, setLLMOptions] = createSignal<SelectOption[]>([]);
 	const [allOptions, setAllOptions] = createSignal<SelectOption[]>([]);
@@ -40,7 +42,7 @@ export default (props: { navId: string }) => {
 					setValidationErrors(result.error);
 				} else {
 					setValidationErrors(null);
-					setSettings("translate", reconcile(result.data));
+					void saveSettings(result.data);
 				}
 			},
 			{ defer: true },

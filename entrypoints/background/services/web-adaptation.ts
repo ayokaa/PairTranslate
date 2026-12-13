@@ -1,7 +1,7 @@
 import { browser } from "#imports";
 import { STORAGE_KEYS } from "~/utils/constants";
 import type { WebAdaptationService } from "~/utils/rpc";
-import { getSettings, saveSettings } from "~/utils/settings/helper";
+import { updateStoredSettings } from "~/utils/settings/coordinator";
 import {
 	AdaptationProposalSchema,
 	AdaptationRule,
@@ -69,61 +69,67 @@ export function createWebAdaptationService(): WebAdaptationService {
 			});
 		},
 		commitWebAdaptation(input) {
-			return serialize(async () => {
-				const proposal = AdaptationProposalSchema.parse(input);
-				const settings = await getSettings();
-				// The user can turn automation off while a model request is pending.
-				if (
-					proposal.source === "automatic" &&
-					!settings.webAdaptation.autoEnabled
-				)
-					return "stale";
-				const result = upsertAdaptationRule(
-					parseAdaptationRules(settings.webAdaptation.rules),
-					proposal,
-					Date.now(),
-				);
-				if (result.result === "unchanged" || result.result === "stale")
-					return result.result;
-				const webAdaptation = {
-					...settings.webAdaptation,
-					rules: result.rules,
-				};
-				// Storage is written without validation, so an out-of-spec rule
-				// would only surface during the next settings migration and block
-				// the whole extension. Refuse it here instead: the caller reports a
-				// failure and keeps the analysis out of the cooldown.
-				if (!WebAdaptationSettings.safeParse(webAdaptation).success) {
-					throw new Error("Generated web adaptation rule is invalid");
-				}
-				await saveSettings({ ...settings, webAdaptation });
-				return result.result;
-			});
+			return serialize(() =>
+				updateStoredSettings((settings) => {
+					const proposal = AdaptationProposalSchema.parse(input);
+					// The user can turn automation off while a model request is pending.
+					if (
+						proposal.source === "automatic" &&
+						!settings.webAdaptation.autoEnabled
+					)
+						return { result: "stale" as const };
+					const result = upsertAdaptationRule(
+						parseAdaptationRules(settings.webAdaptation.rules),
+						proposal,
+						Date.now(),
+					);
+					if (result.result === "unchanged" || result.result === "stale")
+						return { result: result.result };
+					const webAdaptation = {
+						...settings.webAdaptation,
+						rules: result.rules,
+					};
+					// Storage is written without validation, so an out-of-spec rule
+					// would only surface during the next settings migration and block
+					// the whole extension. Refuse it here instead: the caller reports a
+					// failure and keeps the analysis out of the cooldown.
+					if (!WebAdaptationSettings.safeParse(webAdaptation).success) {
+						throw new Error("Generated web adaptation rule is invalid");
+					}
+					return {
+						settings: { ...settings, webAdaptation },
+						result: result.result,
+					};
+				}),
+			);
 		},
 		deleteWebAdaptationRule(id: string, baselineRule?: AdaptationRule) {
-			return serialize(async () => {
-				if (typeof id !== "string" || !id) return false;
-				const settings = await getSettings();
-				const rules = parseAdaptationRules(settings.webAdaptation.rules);
-				if (baselineRule !== undefined) {
-					const expected = AdaptationRule.safeParse(baselineRule);
-					if (
-						!expected.success ||
-						!adaptationRulesEqual(
-							rules.find((rule) => rule.id === id),
-							expected.data,
+			return serialize(() =>
+				updateStoredSettings((settings) => {
+					if (typeof id !== "string" || !id) return { result: false };
+					const rules = parseAdaptationRules(settings.webAdaptation.rules);
+					if (baselineRule !== undefined) {
+						const expected = AdaptationRule.safeParse(baselineRule);
+						if (
+							!expected.success ||
+							!adaptationRulesEqual(
+								rules.find((rule) => rule.id === id),
+								expected.data,
+							)
 						)
-					)
-						return false;
-				}
-				const remaining = rules.filter((rule) => rule.id !== id);
-				if (remaining.length === rules.length) return false;
-				await saveSettings({
-					...settings,
-					webAdaptation: { ...settings.webAdaptation, rules: remaining },
-				});
-				return true;
-			});
+							return { result: false };
+					}
+					const remaining = rules.filter((rule) => rule.id !== id);
+					if (remaining.length === rules.length) return { result: false };
+					return {
+						settings: {
+							...settings,
+							webAdaptation: { ...settings.webAdaptation, rules: remaining },
+						},
+						result: true,
+					};
+				}),
+			);
 		},
 	};
 }

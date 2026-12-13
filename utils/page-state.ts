@@ -55,24 +55,16 @@ const enforceCap = (map: PageStateMap): PageStateMap => {
 	return next;
 };
 
-/** Serialize read-modify-write operations for the same URL so concurrent
- *  saves don't overwrite each other's independent fields. */
-const pageStateQueues = new Map<string, Promise<unknown>>();
+/** Serialize the whole URL map in the background, across tabs and URLs. */
+let pageStateQueue: Promise<unknown> = Promise.resolve();
 
-const withPageStateLock = <T>(
-	url: string,
-	fn: () => Promise<T>,
-): Promise<T> => {
-	const previous = pageStateQueues.get(url) ?? Promise.resolve();
-	const next = previous
-		.catch(() => {})
-		.then(() => fn())
-		.finally(() => {
-			if (pageStateQueues.get(url) === next) pageStateQueues.delete(url);
-		}) as Promise<T>;
-	pageStateQueues.set(url, next);
+const withPageStateLock = <T>(fn: () => Promise<T>): Promise<T> => {
+	const next = pageStateQueue.then(fn, fn);
+	pageStateQueue = next.catch(() => {});
 	return next;
 };
+
+export const PAGE_STATE_MESSAGE = "pair-translate:page-state";
 
 export async function loadPageState(
 	url: string,
@@ -81,12 +73,23 @@ export async function loadPageState(
 	return sanitizeState(map[url]);
 }
 
-export async function savePageState(
+export async function savePageStateStored(
 	url: string,
 	patch: Partial<PageState>,
 ): Promise<void> {
 	if (!url) return;
-	return withPageStateLock(url, async () => {
+	new URL(url);
+	if (
+		!patch ||
+		typeof patch !== "object" ||
+		Object.entries(patch).some(
+			([key, value]) =>
+				!["translateEnabled", "summaryOpen"].includes(key) ||
+				typeof value !== "boolean",
+		)
+	)
+		throw new Error("Invalid page state");
+	return withPageStateLock(async () => {
 		const map = await readMap();
 		const prev = sanitizeState(map[url]) ?? {
 			translateEnabled: false,
@@ -102,12 +105,36 @@ export async function savePageState(
 	});
 }
 
-export async function clearPageState(url: string): Promise<void> {
+export async function clearPageStateStored(url: string): Promise<void> {
 	if (!url) return;
-	return withPageStateLock(url, async () => {
+	new URL(url);
+	return withPageStateLock(async () => {
 		const map = await readMap();
 		if (!(url in map)) return;
 		delete map[url];
 		await writeMap(map);
 	});
+}
+
+export async function savePageState(
+	url: string,
+	patch: Partial<PageState>,
+): Promise<void> {
+	if (!url) return;
+	const result = await browser.runtime.sendMessage({
+		type: PAGE_STATE_MESSAGE,
+		action: "save",
+		url,
+		patch,
+	});
+	if (!result?.ok) throw new Error("Unable to save page state");
+}
+export async function clearPageState(url: string): Promise<void> {
+	if (!url) return;
+	const result = await browser.runtime.sendMessage({
+		type: PAGE_STATE_MESSAGE,
+		action: "clear",
+		url,
+	});
+	if (!result?.ok) throw new Error("Unable to clear page state");
 }

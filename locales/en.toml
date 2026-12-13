@@ -895,3 +895,11 @@ addRule = "Add Rule"
 deleteRule = "Delete Rule"
 deleteAllPatterns = "Delete All"
 patternsCount = "pattern(s)"
+
+[settings.save]
+saving = "Saving settings"
+saved = "Settings saved"
+failed = "Settings could not be saved. Your saved configuration was kept."
+conflict = "This item changed or was removed. Refresh the page before editing it again."
+invalid = "This settings change is invalid. Your saved configuration was kept."
+retry = "Retry save"

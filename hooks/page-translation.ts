@@ -8,6 +8,7 @@ export function createPageTranslationState(
 ) {
 	const { settings } = useSettings();
 	const rule = useWebsiteRule();
+	const isTop = window.top === window;
 	const [enabled, setEnabled] = createSignal(false);
 	const [explicit, setExplicit] = createSignal(false);
 	const [restored, setRestored] = createSignal(false);
@@ -22,7 +23,7 @@ export function createPageTranslationState(
 			setEnabled(rule.enableTranslation);
 	});
 	onMount(() => {
-		if (!settings.basic.restorePageState) {
+		if (!isTop || !settings.basic.restorePageState) {
 			setRestored(true);
 			return;
 		}
@@ -44,7 +45,7 @@ export function createPageTranslationState(
 			const value = next ?? !enabled();
 			setEnabled(value);
 			setExplicit(true);
-			if (settings.basic.restorePageState)
+			if (isTop && settings.basic.restorePageState)
 				void savePageState(location.href, { translateEnabled: value }).catch(
 					() => {},
 				);

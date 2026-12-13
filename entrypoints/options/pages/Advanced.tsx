@@ -7,7 +7,6 @@ import {
 	Warehouse,
 } from "lucide-solid";
 import { createSignal, Show } from "solid-js";
-import { reconcile } from "solid-js/store";
 import { browser } from "#imports";
 import { Button } from "~/components/Button";
 import { DangerButton } from "~/components/settings/DangerButton";
@@ -17,12 +16,15 @@ import { formatBytes } from "~/utils/format";
 import { t } from "~/utils/i18n";
 import { SettingsSchema } from "~/utils/settings/def";
 import { generateDefaultSettings } from "~/utils/settings/default";
-import { clearSettingsMigrationError } from "~/utils/settings/helper";
+import {
+	clearSettingsMigrationError,
+	getSettings,
+} from "~/utils/settings/helper";
 import { migrateSettings } from "~/utils/settings/migration";
 import { useCacheStats } from "../hooks/useCacheStats";
 
 export default (props: { navId: string }) => {
-	const { settings, setSettings } = useSettings();
+	const { replaceSettings } = useSettings();
 	const {
 		stats: cacheStats,
 		loading: cacheLoading,
@@ -44,7 +46,7 @@ export default (props: { navId: string }) => {
 		setFeedback(null);
 
 		try {
-			const payload = JSON.stringify(settings, null, 2);
+			const payload = JSON.stringify(await getSettings(), null, 2);
 			const blob = new Blob([payload], { type: "application/json" });
 			const url = URL.createObjectURL(blob);
 			const anchor = document.createElement("a");
@@ -82,7 +84,7 @@ export default (props: { navId: string }) => {
 				throw new Error(t("settings.advanced.importInvalidFormat"));
 			}
 
-			setSettings(reconcile(validated.data));
+			await replaceSettings(validated.data);
 			await clearSettingsMigrationError();
 			setFeedback({
 				type: "success",
@@ -149,7 +151,7 @@ export default (props: { navId: string }) => {
 		setFeedback(null);
 
 		try {
-			setSettings(generateDefaultSettings());
+			await replaceSettings(generateDefaultSettings());
 			await clearSettingsMigrationError();
 			await setFeedback({
 				type: "success",

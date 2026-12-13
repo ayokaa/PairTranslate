@@ -1,6 +1,6 @@
 import { trackStore } from "@solid-primitives/deep";
 import { createEffect, createSignal, on } from "solid-js";
-import { createStore, reconcile, unwrap } from "solid-js/store";
+import { reconcile, unwrap } from "solid-js/store";
 import type z from "zod";
 import { FormGrid } from "~/components/settings/FormGrid";
 import { ModelSelectionFields } from "~/components/settings/ModelSelectionFields";
@@ -10,14 +10,16 @@ import { SectionResetButton } from "~/components/settings/SectionResetButton";
 import { SettingsCard } from "~/components/settings/SettingsCard";
 import { SettingsToggle } from "~/components/settings/SettingsToggle";
 import { useSettings } from "~/hooks/settings";
+import { useSettingsSection } from "~/hooks/settings-section";
 import { t } from "~/utils/i18n";
 import { generateSummarySettings } from "~/utils/settings";
 import * as s from "~/utils/settings/def";
 import { selectLLMModelOptions } from "~/utils/settings/services";
 
 export default (props: { navId: string }) => {
-	const { settings, setSettings } = useSettings();
-	const [localSettings, setLocalSettings] = createStore(settings.summary);
+	const { settings } = useSettings();
+	const { localSettings, setLocalSettings, saveSettings } =
+		useSettingsSection("summary");
 	const [validationErrors, setValidationErrors] =
 		createSignal<z.ZodError | null>(null);
 
@@ -30,7 +32,7 @@ export default (props: { navId: string }) => {
 					setValidationErrors(result.error);
 				} else {
 					setValidationErrors(null);
-					setSettings("summary", reconcile(result.data));
+					void saveSettings(result.data);
 				}
 			},
 			{ defer: true },

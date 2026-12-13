@@ -1,6 +1,41 @@
 import { type Browser, browser } from "#imports";
 import { STORAGE_KEYS } from "~/utils/constants";
+import { t } from "~/utils/i18n";
 import type * as s from "./def";
+import type { SettingsPatch } from "./patch";
+
+export const SETTINGS_UPDATE_MESSAGE = "pair-translate:settings-update";
+export type SettingsUpdateResponse =
+	| { ok: true; settings: s.SettingsSchema }
+	| { ok: false; error: "invalid" | "stale" | "storage" };
+
+async function sendSettingsUpdate(
+	input:
+		| { op: "read" }
+		| { op: "patch"; patches: SettingsPatch[] }
+		| { op: "replace"; settings: s.SettingsSchema },
+): Promise<s.SettingsSchema> {
+	const response = (await browser.runtime.sendMessage({
+		type: SETTINGS_UPDATE_MESSAGE,
+		...input,
+	})) as SettingsUpdateResponse;
+	if (!response?.ok)
+		throw new Error(
+			t(
+				response?.error === "stale"
+					? "settings.save.conflict"
+					: response?.error === "invalid"
+						? "settings.save.invalid"
+						: "settings.save.failed",
+			),
+		);
+	return response.settings;
+}
+export const submitSettingsPatches = (patches: SettingsPatch[]) =>
+	sendSettingsUpdate({ op: "patch", patches });
+export const readCoordinatedSettings = () => sendSettingsUpdate({ op: "read" });
+export const replaceSettings = (settings: s.SettingsSchema) =>
+	sendSettingsUpdate({ op: "replace", settings });
 
 export type SettingsMigrationErrorState = {
 	message: string;
@@ -36,6 +71,7 @@ export function listenEnabled(callback: (enabled: boolean) => void) {
 export function listenSettings(
 	callback: (settings: s.SettingsSchema) => void,
 	initialSettings?: s.SettingsSchema,
+	readInitial?: () => Promise<s.SettingsSchema>,
 ) {
 	let changed = false;
 	let active = true;
@@ -58,21 +94,25 @@ export function listenSettings(
 
 	browser.storage.onChanged.addListener(listener);
 	if (initialSettings) callback(initialSettings);
+	else if (readInitial)
+		void readInitial().then(
+			(settings) => {
+				if (!changed && active) callback(settings);
+			},
+			() => {
+				if (!changed && active)
+					callback(undefined as unknown as s.SettingsSchema);
+			},
+		);
 	else
 		browser.storage.local.get([STORAGE_KEYS.settings], (res) => {
-			const settings = res[STORAGE_KEYS.settings] as s.SettingsSchema;
-			if (!changed && active) callback(settings);
+			if (!changed && active)
+				callback(res[STORAGE_KEYS.settings] as s.SettingsSchema);
 		});
 	return () => {
 		active = false;
 		browser.storage.onChanged.removeListener(listener);
 	};
-}
-
-export function saveSettings(settings: s.SettingsSchema): Promise<void> {
-	return browser.storage.local.set({
-		[STORAGE_KEYS.settings]: settings,
-	});
 }
 
 export async function getSettings(): Promise<s.SettingsSchema> {
