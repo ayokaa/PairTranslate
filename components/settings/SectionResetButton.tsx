@@ -25,7 +25,13 @@ export const SectionResetButton = (props: SectionResetButtonProps) => {
 	};
 
 	return (
-		<Button variant="ghost" size="sm" onClick={handleReset} loading={loading()}>
+		<Button
+			variant="ghost"
+			size="sm"
+			onClick={handleReset}
+			loading={loading()}
+			data-setting-action="reset-section"
+		>
 			{t("common.resetSection")}
 		</Button>
 	);

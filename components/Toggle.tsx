@@ -56,7 +56,11 @@ export const Toggle: Component<ToggleProps> = (props) => {
 
 	if (local.label || local.helperText || local.error) {
 		return (
-			<div class="form-control">
+			<div
+				class="form-control"
+				data-setting-label={local.label}
+				data-setting-invalid={local.error ? "" : undefined}
+			>
 				<label class="label cursor-pointer w-full">
 					<span class="label-text font-medium">{local.label}</span>
 					<div class="flex-1" />

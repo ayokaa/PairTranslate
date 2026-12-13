@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Load only the selected settings section, add localized search that focuses the requested control, and retain navigation history and Prompt deep links. Read cache details on demand, refresh after clearing, and protect unsaved editors when changing sections.
+
 - Put current-page translation and restoration on the popup home screen, separate the extension switch from site automation, and stream actual page status while the popup is open. Fit text input, submission, results and copying in the standalone window, with history loaded on demand and wide screens arranged side by side.
 
 - Save settings through one background coordinator with field updates and stable collection identifiers. Preserve concurrent edits across extension pages and website adaptation, serialize per-URL state updates, and show confirmed save failures with retry and recovery.
