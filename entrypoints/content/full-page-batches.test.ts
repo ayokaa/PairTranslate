@@ -19,6 +19,51 @@ const limits = {
 	tokensPerMinute: 1000,
 };
 
+test("a cache miss uses an available model slot before another scan task", async () => {
+	const tasks: (() => void)[] = [];
+	const realMessageChannel = globalThis.MessageChannel;
+	class ManualMessageChannel {
+		private closed = false;
+		port1 = {
+			onmessage: undefined as (() => void) | undefined,
+			close: () => {
+				this.closed = true;
+			},
+		};
+		port2 = {
+			postMessage: () =>
+				tasks.push(() => {
+					if (!this.closed) this.port1.onmessage?.();
+				}),
+		};
+	}
+	globalThis.MessageChannel =
+		ManualMessageChannel as unknown as typeof MessageChannel;
+	const published: FullPageBatch[] = [];
+	let stop: (() => void) | undefined;
+	try {
+		stop = createRoot((dispose) => {
+			const queue = createFullPageBatches(
+				limits,
+				(batch) => published.push(batch),
+				() => {},
+				async () => null,
+			);
+			queue.add(section("first source"));
+			return dispose;
+		});
+		expect(tasks).toHaveLength(1);
+		tasks.shift()?.();
+		// Drain the lookup promises without running another posted scan task.
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(published).toHaveLength(1);
+		expect(published[0].takeCached()).toBeNull();
+	} finally {
+		stop?.();
+		globalThis.MessageChannel = realMessageChannel;
+	}
+});
+
 test("later cache hits render while a model slot is busy, then misses resume in order", async () => {
 	const cached = Promise.withResolvers<FullPageBatch>();
 	const resumed = Promise.withResolvers<FullPageBatch>();

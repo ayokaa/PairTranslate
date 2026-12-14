@@ -217,7 +217,10 @@ export function createFullPageBatches(
 					if (!remaining.length) return;
 					if (!response) {
 						serve(null);
-						misses.add(batch);
+						// The lookup already yielded to another task. Use an available
+						// slot now, before the progressive scan resumes.
+						if (hasRoom() && !misses.size) start(batch);
+						else misses.add(batch);
 						return;
 					}
 					if (remaining === members) serve(response);
