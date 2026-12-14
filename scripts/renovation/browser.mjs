@@ -19,25 +19,29 @@ export function fixture(
 }
 
 export async function launch(extension, options = {}) {
-	const context = await chromium.launchPersistentContext("", {
-		executablePath: process.env.PT_CHROMIUM,
-		headless: options.headless ?? true,
-		channel: "chromium",
-		viewport:
-			options.viewport === undefined
-				? { width: 1280, height: 800 }
-				: options.viewport,
-		locale: "zh-CN",
-		args: [
-			"--no-sandbox",
-			...(extension
-				? [
-						`--disable-extensions-except=${resolve(extension)}`,
-						`--load-extension=${resolve(extension)}`,
-					]
-				: []),
-		],
-	});
+	const context = await chromium.launchPersistentContext(
+		options.profile ?? "",
+		{
+			executablePath: process.env.PT_CHROMIUM,
+			headless: options.headless ?? true,
+			channel: "chromium",
+			viewport:
+				options.viewport === undefined
+					? { width: 1280, height: 800 }
+					: options.viewport,
+			locale: "zh-CN",
+			args: [
+				"--no-sandbox",
+				...(options.args ?? []),
+				...(extension
+					? [
+							`--disable-extensions-except=${resolve(extension)}`,
+							`--load-extension=${resolve(extension)}`,
+						]
+					: []),
+			],
+		},
+	);
 	const unexpected = [];
 	await context.route(/^https?:/, async (route) => {
 		const url = new URL(route.request().url());
@@ -140,9 +144,24 @@ export async function installModel(browser, behavior = {}) {
 			globalThis.fixturePeak = 0;
 			globalThis.fixtureRPC = {};
 			globalThis.fixtureEvents = [];
+			const activeRPC = new Map();
+			globalThis.fixtureActiveRPC = activeRPC;
+			let portIndex = 0;
 			chrome.runtime.onConnect.addListener((port) => {
+				const prefix = `${++portIndex}:`;
+				const post = port.postMessage.bind(port);
+				port.postMessage = (message) => {
+					if (message.type === "end") activeRPC.delete(prefix + message.id);
+					return post(message);
+				};
+				port.onDisconnect.addListener(() => {
+					for (const key of activeRPC.keys())
+						if (key.startsWith(prefix)) activeRPC.delete(key);
+				});
 				port.onMessage.addListener((message) => {
+					if (message.type === "cancel") activeRPC.delete(prefix + message.id);
 					if (message.type === "start" && typeof message.method === "string") {
+						activeRPC.set(prefix + message.id, { method: message.method });
 						globalThis.fixtureRPC[message.method] =
 							(globalThis.fixtureRPC[message.method] ?? 0) + 1;
 						globalThis.fixtureEvents.push({
@@ -176,6 +195,8 @@ export async function installModel(browser, behavior = {}) {
 					start: performance.now(),
 					status: "running",
 				};
+				if (globalThis.fixtureBehavior.captureRequests)
+					call.messages = payload.messages;
 				globalThis.fixtureCalls.push(call);
 				globalThis.fixtureRunning++;
 				globalThis.fixturePeak = Math.max(
@@ -197,10 +218,20 @@ export async function installModel(browser, behavior = {}) {
 					}
 					if (request.signal.aborted)
 						throw new DOMException("Aborted", "AbortError");
-					if (globalThis.fixtureBehavior.status) {
+					if (
+						globalThis.fixtureBehavior.status &&
+						(!globalThis.fixtureBehavior.failureModel ||
+							payload.model === globalThis.fixtureBehavior.failureModel)
+					) {
 						call.status = globalThis.fixtureBehavior.status;
 						return Response.json(
-							{ error: { message: "Synthetic failure" } },
+							{
+								error: {
+									message:
+										globalThis.fixtureBehavior.errorMessage ??
+										"Synthetic failure",
+								},
+							},
 							{ status: call.status },
 						);
 					}
@@ -210,11 +241,16 @@ export async function installModel(browser, behavior = {}) {
 						items = items.filter(
 							({ index }) => index !== globalThis.fixtureBehavior.omit,
 						);
-					const content = ids.length
-						? items
-								.map(({ id, index }) => `==== ${index}\n\n译文 ${id}`)
-								.join("\n\n")
-						: "Synthetic summary and page context";
+					const content = user.includes("CONTEXTFIXTURE")
+						? "Synthetic page context"
+						: ids.length
+							? items
+									.map(
+										({ id, index }) =>
+											`==== ${index}\n\n${globalThis.fixtureBehavior.replies?.[id] ?? `译文 ${id}`}`,
+									)
+									.join("\n\n")
+							: "Synthetic summary and page context";
 					call.status = "ok";
 					if (payload.stream) {
 						const chunks = [
@@ -261,6 +297,7 @@ export async function calls(browser) {
 		peak: globalThis.fixturePeak,
 		rpc: globalThis.fixtureRPC,
 		events: globalThis.fixtureEvents,
+		active: Array.from(globalThis.fixtureActiveRPC?.values() ?? []),
 	}));
 	assert.deepEqual(
 		result.unexpected,

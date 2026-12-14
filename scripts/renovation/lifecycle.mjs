@@ -29,6 +29,7 @@ const frame = (page) =>
 async function check(name, fullPage, work, behavior) {
 	const browser = await launch(extension);
 	try {
+		result.browser = browser.context.browser().version();
 		await installModel(browser, behavior);
 		await configure(browser, { translate: { translateFullPage: fullPage } });
 		result.checks[`${name}-${fullPage ? "full" : "visible"}`] =
@@ -189,6 +190,40 @@ for (const fullPage of [false, true]) {
 			return "passed";
 		},
 		{ gateIds: [1] },
+	);
+	await check(
+		"replace-return-to-cache",
+		fullPage,
+		async (browser) => {
+			await translate(browser, 8, 1);
+			const source =
+				"Article 1 contains a short paragraph for the translation benchmark.";
+			await browser.page.evaluate(() => {
+				document.querySelector('p[data-source="1"]').firstChild.data =
+					"Article 90 contains a short paragraph for the translation benchmark.";
+			});
+			while ((await calls(browser)).calls.length < 2)
+				await browser.page.waitForTimeout(10);
+			await browser.page.evaluate((source) => {
+				document.querySelector('p[data-source="1"]').firstChild.data = source;
+			}, source);
+			await browser.page.waitForFunction(() =>
+				document
+					.querySelector('p[data-source="1"] [data-pt-translation-text]')
+					?.textContent.includes("译文 1"),
+			);
+			await frame(browser.page);
+			await assertTranslations(browser.page, [1, 2, 3, 4, 5, 6, 7, 8]);
+			const model = await calls(browser);
+			assert.equal(model.calls.length, 2);
+			assert.equal(model.calls[1].status, "AbortError");
+			const state = await pageMessage(browser, { action: "inspect" });
+			assert.equal(state.running, 0);
+			assert.equal(state.detached, 0);
+			assert.equal(state.emptyBatches, 0);
+			return { calls: 2, canceled: 1, restoredCalls: 0, state };
+		},
+		{ gateIds: [90] },
 	);
 }
 await save(out, "results.json", result);

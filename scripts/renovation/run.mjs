@@ -51,6 +51,8 @@ if (suite === "idle" || suite === "all") {
 				result.browser = browser.context.browser().version();
 				for (const frames of [0, 4]) {
 					const raw = [];
+					const lateRaw = [];
+					const totalRaw = [];
 					for (let i = -1; i < samples; i++) {
 						const before = await metrics(browser);
 						await browser.page.goto(
@@ -58,8 +60,15 @@ if (suite === "idle" || suite === "all") {
 						);
 						await browser.page.waitForTimeout(500);
 						const after = await metrics(browser);
-						if (i >= 0)
+						// Observe every sample through the same late-work window. A
+						// single check after the final sample can miss deferred work.
+						await browser.page.waitForTimeout(1500);
+						const final = await metrics(browser);
+						if (i >= 0) {
 							raw.push((after.TaskDuration - before.TaskDuration) * 1000);
+							lateRaw.push((final.TaskDuration - after.TaskDuration) * 1000);
+							totalRaw.push((final.TaskDuration - before.TaskDuration) * 1000);
+						}
 					}
 					const styles = await browser.page.evaluate(() => ({
 						css: [...document.querySelectorAll("style[data-pt-style]")].reduce(
@@ -72,15 +81,14 @@ if (suite === "idle" || suite === "all") {
 					result.measurements[`${state}-${frames + 1}`] = {
 						raw,
 						median: median(raw),
+						lateRaw,
+						lateTaskMs: median(lateRaw),
+						totalRaw,
+						totalTaskMs: median(totalRaw),
 						styles,
 					};
-					// Include late scheduled work so deferring past 500ms cannot hide cost.
-					const beforeLate = await metrics(browser);
-					await browser.page.waitForTimeout(1500);
-					const afterLate = await metrics(browser);
-					result.measurements[`${state}-${frames + 1}`].lateTaskMs =
-						(afterLate.TaskDuration - beforeLate.TaskDuration) * 1000;
 				}
+				assert.deepEqual(browser.unexpected, []);
 				return "measured";
 			} finally {
 				await browser.context.close();
@@ -93,6 +101,7 @@ if (suite === "translation" || suite === "all") {
 	await check("translation", async () => {
 		const browser = await launch(extension);
 		try {
+			result.browser = browser.context.browser().version();
 			await installModel(browser);
 			await configure(browser);
 			await translate(browser, 8, 0);
