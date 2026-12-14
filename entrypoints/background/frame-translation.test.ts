@@ -41,6 +41,28 @@ class MockPort {
 }
 
 describe("FrameTranslationRelay", () => {
+	test("only the current top frame can recover disconnected child channels", () => {
+		const recovered: { tabId: number; message: unknown }[] = [];
+		const relay = new FrameTranslationRelay((tabId, message) => {
+			recovered.push({ tabId, message });
+		});
+		const top = new MockPort(8, 0);
+		const child = new MockPort(8, 2);
+		relay.connect(top.asRuntimePort());
+		relay.connect(child.asRuntimePort());
+		child.receive({
+			...createFrameTranslationStateMessage(true),
+			recover: true,
+		});
+		expect(recovered).toEqual([]);
+		top.receive({ ...createFrameTranslationStateMessage(true), recover: true });
+		expect(recovered).toEqual([
+			{ tabId: 8, message: createFrameTranslationStateMessage(true) },
+		]);
+		const late = new MockPort(8, 3);
+		relay.connect(late.asRuntimePort());
+		expect(late.messages).toEqual([createFrameTranslationStateMessage(true)]);
+	});
 	test("routes summaries to a unique connected child with the requested URL in the tab", () => {
 		const relay = new FrameTranslationRelay();
 		const url = "https://example.net/article?theme=system";

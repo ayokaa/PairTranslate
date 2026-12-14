@@ -28,7 +28,9 @@ export default defineBackground(() => {
 	console.log("Pair Translate background script loaded", {
 		id: browser.runtime.id,
 	});
-	const frameTranslationRelay = new FrameTranslationRelay();
+	const frameTranslationRelay = new FrameTranslationRelay((tabId, message) => {
+		void browser.tabs.sendMessage(tabId, message).catch(() => {});
+	});
 	browser.runtime.onConnect.addListener(frameTranslationRelay.connect);
 
 	const start = async () => {
@@ -46,7 +48,6 @@ export default defineBackground(() => {
 			cachedUnary: translateService.cachedUnary,
 			unary: translateService.unary,
 			stream: translateService.stream,
-			batch: translateService.batch,
 			clearCache: translateService.clearCache,
 			cacheStats: translateService.cacheStats,
 			queueStatus: translateService.queueStatus,

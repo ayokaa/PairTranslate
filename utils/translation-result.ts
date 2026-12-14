@@ -4,6 +4,8 @@ export type TranslationSkipped = boolean | boolean[];
 
 export type TranslationResponse<T> = {
 	output: T;
+	/** Model that produced this result or owns the cache hit. */
+	modelId?: string;
 	reasoning?: string;
 	skipped: TranslationSkipped;
 	/** Per-position error messages when a batch partially succeeds. */
@@ -69,12 +71,14 @@ export const createTranslationResponse = <T>(
 	output: T,
 	promptId: string,
 	options: {
+		modelId?: string;
 		reasoning?: string;
 		skipped?: TranslationSkipped;
 		errors?: (string | undefined)[];
 	} = {},
 ): TranslationResponse<T> => ({
 	output,
+	...(options.modelId ? { modelId: options.modelId } : {}),
 	reasoning: options.reasoning,
 	skipped:
 		options.skipped ??

@@ -130,6 +130,8 @@ add = "添加"
 edit = "编辑"
 delete = "删除"
 close = "关闭"
+pin = "固定面板"
+unpin = "取消固定面板"
 loading = "加载中..."
 processing = "处理中..."
 enabled = "已启用"
@@ -841,6 +843,7 @@ streamFailed = "设置流失败"
 # RPC System Errors
 
 [errors.rpc]
+connectionClosed = "连接已中断，请重试。"
 transportDisposed = "传输已被关闭"
 streamError = "发送流时出错"
 

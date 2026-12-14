@@ -100,13 +100,13 @@ export function createWxtClientTransportBuilder<M, E>(
 		let onCloseCallback: (reason: string, error?: Error) => void = () => {};
 		let isClosed = false; // Tracks if the user intentionally disposed of the transport
 		let isReconnecting = false; // Tracks if we are in the middle of a bcache reconnect
+		let detachPort = () => {};
 
 		const setupPort = (p: Browser.runtime.Port) => {
 			const onDisconnect = () => {
-				if (browser.runtime.lastError) {
-					// Ignore errors, the port is likely already dead.
-					// Do nothing here, just make chrome not to complain.
-				}
+				void browser.runtime.lastError;
+				detach();
+				if (p !== port) return;
 				// Detach the listener to prevent it from firing again on this port instance.
 				p.onDisconnect.removeListener(onDisconnect);
 				// If this is an expected disconnection (user dispose or bcache reconnect), do nothing.
@@ -117,23 +117,30 @@ export function createWxtClientTransportBuilder<M, E>(
 				onCloseCallback("Port disconnected unexpectedly.");
 			};
 
-			p.onMessage.addListener((message) => {
+			const onMessage = (message: unknown) => {
+				if (p !== port) return;
 				if (browser.runtime.lastError) {
 					// Per Chrome's documentation, if an error occurred, the port will be disconnected soon.
 					// We can just ignore it and let the onDisconnect handler deal with it.
 				} else {
 					onRecvCallback(message as Message<M, unknown, E>);
 				}
-			});
+			};
+			p.onMessage.addListener(onMessage);
 
 			p.onDisconnect.addListener(onDisconnect);
+			const detach = () => {
+				p.onMessage.removeListener(onMessage);
+				p.onDisconnect.removeListener(onDisconnect);
+			};
+			detachPort = detach;
 		};
 
 		setupPort(port);
 
 		// Handle page restoration from back-forward cache (bcache)
-		window.addEventListener("pageshow", (event) => {
-			if (event.persisted) {
+		const pageShow = (event: PageTransitionEvent) => {
+			if (event.persisted && !isClosed) {
 				// The page has been restored from bcache, and the existing port is no longer valid.
 				// We need to create a new connection transparently.
 				isReconnecting = true;
@@ -152,7 +159,8 @@ export function createWxtClientTransportBuilder<M, E>(
 
 				isReconnecting = false;
 			}
-		});
+		};
+		window.addEventListener("pageshow", pageShow);
 
 		return {
 			onRecv(callback: (message: Message<M, unknown, E>) => void): void {
@@ -174,7 +182,6 @@ export function createWxtClientTransportBuilder<M, E>(
 					port.postMessage(input);
 				} catch (error) {
 					// This error typically means the port was disconnected.
-					isClosed = true; // Prevent further sends
 					onCloseCallback("Port disconnected during send.", error as Error);
 					throw new Closed(
 						"Failed to send message: Port is disconnected.",
@@ -184,6 +191,8 @@ export function createWxtClientTransportBuilder<M, E>(
 			},
 
 			dispose() {
+				window.removeEventListener("pageshow", pageShow);
+				detachPort();
 				if (isClosed) return;
 				isClosed = true;
 				// Use a different reason for user-initiated disposal.

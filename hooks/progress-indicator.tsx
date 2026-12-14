@@ -16,11 +16,13 @@ type TrackedRequest = {
 	key: symbol;
 	modelId: string;
 	fallbackModelId?: string;
+	kind: "page" | "panel";
 };
 
 type ProgressHub = {
 	requests: Map<symbol, TrackedRequest>;
 	listeners: Set<() => void>;
+	/** Last completed page result; panel queue activity does not change it. */
 	modelId?: string;
 };
 declare global {
@@ -33,7 +35,12 @@ type ProgressIndicatorContextValue = {
 	counter: Accessor<number>;
 	modelId: Accessor<string | undefined>;
 	status: Accessor<TranslateQueueStatus | undefined>;
-	beginRequest(modelId: string, fallbackModelId?: string): () => void;
+	beginRequest(
+		modelId: string,
+		fallbackModelId?: string,
+		kind?: "page" | "panel",
+	): () => void;
+	recordResult(modelId?: string): void;
 	enabled: Accessor<boolean>;
 };
 
@@ -49,13 +56,16 @@ export function ProgressIndicatorProvider(props: { children: JSX.Element }) {
 	const owned = new Set<symbol>();
 	const update = () => setRequests([...hub.requests.values()]);
 	hub.listeners.add(update);
-	const publish = () => {
-		for (const listener of hub.listeners) listener();
+	const announceActivity = () => {
 		window.dispatchEvent(
 			new CustomEvent<number>(TRANSLATION_ACTIVITY_EVENT, {
 				detail: hub.requests.size,
 			}),
 		);
+	};
+	const publish = () => {
+		for (const listener of hub.listeners) listener();
+		announceActivity();
 	};
 	onCleanup(() => {
 		hub.listeners.delete(update);
@@ -64,16 +74,16 @@ export function ProgressIndicatorProvider(props: { children: JSX.Element }) {
 		publish();
 	});
 	const [status, setStatus] = createSignal<TranslateQueueStatus>();
-	createEffect(() => {
-		const current = status();
-		if (current) hub.modelId = current.modelId;
-	});
 	const enabled = createMemo(() => settings.basic.progressIndicationEnabled);
 
-	const beginRequest = (modelId: string, fallbackModelId?: string) => {
+	const beginRequest = (
+		modelId: string,
+		fallbackModelId?: string,
+		kind: "page" | "panel" = "panel",
+	) => {
 		const key = Symbol();
 		owned.add(key);
-		hub.requests.set(key, { key, modelId, fallbackModelId });
+		hub.requests.set(key, { key, modelId, fallbackModelId, kind });
 		publish();
 		return () => {
 			owned.delete(key);
@@ -241,6 +251,12 @@ export function ProgressIndicatorProvider(props: { children: JSX.Element }) {
 		modelId: activeModel,
 		status,
 		beginRequest,
+		recordResult(modelId) {
+			if (modelId) hub.modelId = modelId;
+			// Refresh errors and result status even when a cached batch uses the
+			// same model. The request counter itself has not changed.
+			announceActivity();
+		},
 		enabled,
 	};
 

@@ -3,22 +3,19 @@ import { createEffect, createSignal, Show } from "solid-js";
 import { Button } from "~/components/Button";
 import { Menu } from "~/components/Menu";
 import { createAnimatedAppearance, onOuterClick } from "~/hooks/animation";
-import { useSettings } from "~/hooks/settings";
 import { t } from "~/utils/i18n";
 import { extractContextFromSelection } from "../context/select";
+import type { ContentSelectionAction } from "../runtime-api";
 import type { Position, SelectEvent } from "../types";
-import FloatTranslation from "./FloatTranslation";
-import { usePopup } from "./Popup";
 
 interface Props {
 	event?: SelectEvent;
+	onAction: (action: ContentSelectionAction) => void;
 }
 
 export default (props: Props) => {
 	const [ref, setRef] = createSignal<HTMLElement>();
 	let pos = { x: 0, y: 0 };
-	const { addPopup } = usePopup();
-	const { settings } = useSettings();
 
 	const [show, setShow] = createSignal(false);
 	const shouldRender = createAnimatedAppearance(ref, show);
@@ -37,20 +34,24 @@ export default (props: Props) => {
 		ref.style.top = `${pos.y}px`;
 	};
 
-	const handleClick = async (action: "translate" | "explain") => {
+	const handleClick = (mode: "translate" | "explain") => {
 		if (!props.event) return;
 		setShow(false);
 
 		const selection = props.event.selection;
 		const textContext = extractContextFromSelection(selection);
 		if (!textContext?.text) return;
+		const source = selection.anchorNode;
 
-		addPopup({
-			...pos,
-			pinned: settings.basic.autoPin,
-			content: () => (
-				<FloatTranslation mode={action} textContext={textContext} />
-			),
+		props.onAction({
+			kind: "selection",
+			mode,
+			textContext,
+			position: pos,
+			focusTarget:
+				source instanceof HTMLElement
+					? source
+					: (source?.parentElement ?? undefined),
 		});
 	};
 
@@ -83,6 +84,7 @@ export default (props: Props) => {
 						variant="ghost"
 						size="xs"
 						onClick={() => handleClick("translate")}
+						aria-label={t("actions.translate")}
 						data-tip={t("actions.translate")}
 					>
 						<Languages size={16} />
@@ -94,6 +96,7 @@ export default (props: Props) => {
 						variant="ghost"
 						size="xs"
 						onClick={() => handleClick("explain")}
+						aria-label={t("actions.explain")}
 						data-tip={t("actions.explain")}
 					>
 						<Lightbulb size={16} />
