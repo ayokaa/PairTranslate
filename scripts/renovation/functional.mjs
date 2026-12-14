@@ -62,6 +62,39 @@ async function check(name, work, changes = {}, behavior = {}) {
 	}
 }
 
+await check(
+	"full-scan-closes-without-unhandled-cancellation",
+	async (browser) => {
+		for (const start of [21000, 22000]) {
+			await translate(browser, 40, start);
+			const state = await pageMessage(browser, { action: "inspect" });
+			assert.equal(state.running, 0);
+			assert.equal(state.pending, 0);
+		}
+		assert.deepEqual(browser.errors, []);
+		await browser.worker.evaluate(() => {
+			globalThis.fixtureBehavior.gateIds = [23000];
+		});
+		await browser.page.goto(
+			"https://article.test/article?count=40&start=23000",
+		);
+		await browser.page.waitForFunction(() =>
+			document.querySelector("[data-pt-container]"),
+		);
+		await browser.page.keyboard.press("Alt+t");
+		while (
+			!(await browser.worker.evaluate(() => Boolean(globalThis.fixtureGate)))
+		)
+			await browser.page.waitForTimeout(10);
+		await pageMessage(browser, { action: "toggle", enabled: false });
+		await waitTranslations(browser.page, 0);
+		assert.deepEqual(browser.errors, []);
+		assert.deepEqual((await calls(browser)).active, []);
+		return "passed";
+	},
+	{ translate: { translateFullPage: true } },
+);
+
 await check("dynamic-blank-frames-and-tabs", async (browser) => {
 	await translate(browser, 8, 1000);
 	const other = await browser.context.newPage();

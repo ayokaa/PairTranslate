@@ -15,6 +15,9 @@ export function createNotifier<T = void, E = unknown>() {
 			reset();
 		},
 		throw(reason?: E) {
+			// A consumer may be paused between waits. Keep this rejection handled
+			// while preserving the original promise and error for existing waiters.
+			void promise.catch(() => {});
 			reject(reason);
 			reset();
 		},
