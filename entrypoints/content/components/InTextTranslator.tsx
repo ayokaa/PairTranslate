@@ -28,6 +28,7 @@ export default () => {
 	const rule = useWebsiteRule();
 	const [batches, setBatches] = createSignal<FullPageBatch[]>([]);
 	const pageContext = useInTextPageContext(() => batches().length > 0);
+	let cacheSnapshot: string | undefined;
 	let removeSection: (section: DOMSection) => void = () => {};
 	createEffect(() => {
 		const registry = createNodeObserver();
@@ -46,12 +47,35 @@ export default () => {
 		);
 		const srcLang = rule.sourceLang || settings.translate.sourceLang || "auto";
 		const dstLang = rule.targetLang || settings.translate.targetLang;
+		const controller = new AbortController();
+		cacheSnapshot = undefined;
+		let snapshotIterator: AsyncIterator<string> | undefined;
+		let snapshotReady: Promise<void> | undefined;
+		let leaseController: AbortController | undefined;
+		let scanning = true;
+		const protectCacheHits = () =>
+			(snapshotReady ??= (async () => {
+				const lease = new AbortController();
+				leaseController = lease;
+				const signal = AbortSignal.any([controller.signal, lease.signal]);
+				try {
+					snapshotIterator = window.rpc
+						.cacheSnapshot(signal)
+						[Symbol.asyncIterator]();
+					const first = await snapshotIterator.next();
+					if (!signal.aborted) cacheSnapshot = first.value;
+				} catch {
+					// A cache failure must still allow normal translation.
+				}
+			})());
 		const probe =
 			request &&
 			!settings.debug?.disableCache &&
 			(srcLang === "auto" || !areLanguagesSame(srcLang, dstLang))
-				? (texts: string[], signal: AbortSignal) =>
-						window.rpc.cachedUnary(
+				? async (texts: string[], signal: AbortSignal) => {
+						await snapshotReady;
+						signal.throwIfAborted();
+						const cached = await window.rpc.cachedUnary(
 							{ page: getPageContext() },
 							{
 								...request,
@@ -59,10 +83,17 @@ export default () => {
 								dstLang,
 								promptId: PROMPT_ID.batchTranslate,
 								thinCache: true,
+								cacheSnapshot,
 							},
 							texts,
 							signal,
-						)
+						);
+						// Pure cache hits cannot evict later entries. Capture only
+						// before the first miss is allowed to write model results.
+						if (fullPage && !cached) await protectCacheHits();
+						signal.throwIfAborted();
+						return cached;
+					}
 				: undefined;
 		const queue = createFullPageBatches(
 			plan.initialLimits,
@@ -70,7 +101,17 @@ export default () => {
 			(batch) =>
 				setBatches((current) => current.filter((item) => item !== batch)),
 			probe,
+			() => releaseCache(),
 		);
+		const releaseCache = () => {
+			if (scanning || !queue.isIdle || !snapshotReady) return;
+			leaseController?.abort();
+			void snapshotIterator?.return?.();
+			snapshotIterator = undefined;
+			leaseController = undefined;
+			snapshotReady = undefined;
+			cacheSnapshot = undefined;
+		};
 		const watches = new Map<DOMSection, () => void>();
 		reportTranslationLifecycle(() => ({
 			...registry.stats(),
@@ -79,7 +120,6 @@ export default () => {
 			emptyBatches: batches().filter((batch) => batch.sections().length === 0)
 				.length,
 		}));
-		const controller = new AbortController();
 		if (
 			plan.hasPrimary &&
 			plan.primaryModelId &&
@@ -118,6 +158,12 @@ export default () => {
 					filterInteractive,
 					includeTranslated: true,
 					signal: controller.signal,
+					onScanActivity: fullPage
+						? (active) => {
+								scanning = active;
+								releaseCache();
+							}
+						: undefined,
 				},
 				adaptationRules,
 			);
@@ -168,6 +214,8 @@ export default () => {
 		});
 		onCleanup(() => {
 			controller.abort();
+			leaseController?.abort();
+			void snapshotIterator?.return?.();
 			for (const release of watches.values()) release();
 			watches.clear();
 			setBatches([]);
@@ -185,6 +233,7 @@ export default () => {
 			<For each={batches()}>
 				{(batch) => (
 					<BatchRender
+						cacheSnapshot={cacheSnapshot}
 						sections={batch.sections()}
 						pageContext={pageContext}
 						onSettled={batch.settled}

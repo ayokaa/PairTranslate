@@ -1,5 +1,6 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 import { MS_TRANSLATOR_ID, PROMPT_ID } from "~/utils/constants";
+import type { TranslateOptions, TranslateService } from "~/utils/rpc";
 import type { TranslateContext } from "~/utils/types";
 
 /**
@@ -45,6 +46,19 @@ const cacheCalls = { get: 0, getMany: 0, del: 0 };
 let failReads = false;
 let failWrites = false;
 let failDeletes = false;
+let beforeEvict:
+	| ((key: ArrayBuffer) => ((value: CacheEntry) => void) | undefined)
+	| undefined;
+const evictEntries = () => {
+	for (const [encoded, value] of entries) {
+		const key = new Uint8Array(
+			encoded.match(/../g)!.map((byte) => Number.parseInt(byte, 16)),
+		).buffer;
+		const retain = beforeEvict?.(key);
+		entries.delete(encoded);
+		retain?.(value);
+	}
+};
 const fakeCache = {
 	getMany: async (keys: ArrayBuffer[]) => {
 		cacheCalls.getMany++;
@@ -139,7 +153,15 @@ mock.module("~/utils/settings/helper", () => ({
 	listenSettings: () => () => {},
 }));
 mock.module("~/utils/storage", () => ({
-	createLRUStorage: () => fakeCache,
+	createLRUStorage: (
+		_db: string,
+		_store: string,
+		_size: number,
+		retain: typeof beforeEvict,
+	) => {
+		beforeEvict = retain;
+		return fakeCache;
+	},
 }));
 mock.module("~/utils/async/queue-hub", () => ({
 	createQueueHub: () => ({
@@ -170,6 +192,7 @@ const buildSettings = () => {
 };
 
 let unary: Awaited<ReturnType<typeof createTranslateService>>["unary"];
+let service: TranslateService;
 let cachedUnary: Awaited<
 	ReturnType<typeof createTranslateService>
 >["cachedUnary"];
@@ -184,7 +207,7 @@ const seed = async (texts: string[]) => {
 		await fakeCache.set(key, { output: cached(text) });
 	}
 };
-const options = (overrides: Partial<{ cleanCache: boolean }> = {}) => ({
+const options = (overrides: Partial<TranslateOptions> = {}) => ({
 	modelId: MODEL,
 	promptId: PROMPT,
 	srcLang: SRC,
@@ -204,7 +227,83 @@ beforeEach(async () => {
 	statDeltas.length = 0;
 	await fakeCache.clear();
 	settings = buildSettings();
-	({ unary, cachedUnary } = await createTranslateService());
+	service = await createTranslateService();
+	({ unary, cachedUnary } = service);
+});
+
+const capture = async () => {
+	const controller = new AbortController();
+	const lease = (
+		service.cacheSnapshot as (
+			metadata: unknown,
+			signal: AbortSignal,
+		) => AsyncGenerator<string>
+	)(undefined, controller.signal);
+	return { controller, lease, id: (await lease.next()).value };
+};
+
+test("a progressive scan keeps initial hits after eviction and prefers live updates", async () => {
+	await seed(segments);
+	const { controller, lease, id } = await capture();
+	evictEntries();
+	const key = await computeCacheKey(PROMPT, MODEL, segments[0], ctx, SRC, DST);
+	await fakeCache.set(key, { output: "newer cached translation" });
+	expect(
+		(await cachedUnary(ctx, options({ cacheSnapshot: id }), segments))?.output,
+	).toEqual(["newer cached translation", ...segments.slice(1).map(cached)]);
+	expect(enqueued).toEqual([]);
+	controller.abort();
+	await lease.return(undefined);
+	entries.clear();
+	expect(
+		await cachedUnary(ctx, options({ cacheSnapshot: id }), segments),
+	).toBeNull();
+});
+
+test("a partly evicted batch translates only its original misses", async () => {
+	await seed(segments.slice(0, 7));
+	const { controller, lease, id } = await capture();
+	evictEntries();
+	expect(
+		await cachedUnary(ctx, options({ cacheSnapshot: id }), segments),
+	).toBeNull();
+	expect(
+		(await unary(ctx, options({ cacheSnapshot: id }), segments)).output,
+	).toEqual([...segments.slice(0, 7).map(cached), fresh(segments[7])]);
+	expect(enqueued).toEqual(["unary"]);
+	controller.abort();
+	await lease.return(undefined);
+});
+
+test("force translation and clear cannot revive a snapshot after failed cache deletion", async () => {
+	await seed(segments);
+	const { controller, lease, id } = await capture();
+	evictEntries();
+	failDeletes = true;
+	expect(
+		(
+			await unary(
+				ctx,
+				options({ cacheSnapshot: id, cleanCache: true }),
+				segments,
+			)
+		).output,
+	).toEqual(segments.map(fresh));
+	entries.clear();
+	expect(
+		await cachedUnary(ctx, options({ cacheSnapshot: id }), segments),
+	).toBeNull();
+	controller.abort();
+	await lease.return(undefined);
+	await seed(segments);
+	const second = await capture();
+	evictEntries();
+	await service.clearCache();
+	expect(
+		await cachedUnary(ctx, options({ cacheSnapshot: second.id }), segments),
+	).toBeNull();
+	second.controller.abort();
+	await second.lease.return(undefined);
 });
 
 test("a cache-only hit needs neither page context nor the model queue", async () => {

@@ -125,6 +125,7 @@ export function createBatchTranslation(
 		thinCache?: boolean;
 		takeCached?: () => TranslationResponse<string[]> | null | undefined;
 		cacheEnabled?: () => boolean;
+		cacheSnapshot?: () => string | undefined;
 		requestScope?: () => string;
 		/** Prepare context only when the batch cannot be served from cache. */
 		beforeTranslate?: () => Promise<unknown>;
@@ -272,6 +273,7 @@ export function createBatchTranslation(
 			dstLang: dstLang_,
 			cleanCache,
 			thinCache,
+			cacheSnapshot: options.cacheSnapshot?.(),
 		};
 		const cached = cleanCache ? undefined : options.takeCached?.();
 		const beforeTranslate = options.beforeTranslate;

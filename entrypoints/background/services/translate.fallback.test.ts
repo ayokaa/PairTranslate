@@ -248,6 +248,7 @@ test("unary falls back on primary error, uses fallback effort, records fallback 
 
 	const resp = await unary(ctx, options, "Hello world");
 	expect(resp.output).toBe("备用译文");
+	expect(resp.modelId).toBe(FALLBACK_MODEL_ID);
 	expect(seen).toHaveLength(2);
 	expect(seen[0]).toMatchObject({
 		model: "primary-model",
@@ -271,6 +272,7 @@ test("unary falls back on primary error, uses fallback effort, records fallback 
 	// primary and hits fallback's own cache without waiting 2s or re-hitting primary.
 	const secondResp = await unary(ctx, options, "Hello world");
 	expect(secondResp.output).toBe("备用译文");
+	expect(secondResp.modelId).toBe(FALLBACK_MODEL_ID);
 	expect(seen).toHaveLength(2);
 	expect(seen[0].maxRetries).toBe(0);
 	expect(seen[1].maxRetries).toBeUndefined();
@@ -460,11 +462,13 @@ test("thin-cache partial hit keeps primary cached items and only falls back for 
 	// Prime thin cache with first item using primary.
 	const first = await unary(ctx, options, ["Item A"]);
 	expect(first.output).toEqual(["主译A"]);
+	expect(first.modelId).toBe(PRIMARY_MODEL_ID);
 
 	// Now primary fails for a batch containing cached "Item A" and uncached "Item B".
 	failPrimary = true;
 	const merged = await unary(ctx, options, ["Item A", "Item B"]);
 	expect(merged.output).toEqual(["主译A", "备译B"]);
+	expect(merged.modelId).toBe(FALLBACK_MODEL_ID);
 	// Fallback only received "Item B", not "Item A".
 	const fallbackCall = seen.find((entry) => entry.model === "fallback-model");
 	expect(fallbackCall?.content).toContain("Item B");
@@ -682,6 +686,7 @@ test("fallback sub-batches oversized arrays by fallback maxBatchSize and maxToke
 
 	// Even with fallback concurrency=1, outer splitting before enqueueing must not deadlock.
 	const resp = await unary(ctx, options, ["S1", "S2", "S3", "S4", "S5"]);
+	expect(resp.modelId).toBe(FALLBACK_MODEL_ID);
 	expect([...fallbackBatchSizes].sort()).toEqual([1, 2, 2]);
 	expect(resp.output).toEqual([
 		"备译:S1",

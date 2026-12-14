@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Dispatch cache-missed page batches as soon as a model slot is available, without waiting for an additional scan task.
+- Preserve only cache entries actually evicted while a full-page scan is active, without reading or duplicating the entire cache. Release them after scanning and pending batches finish, as well as on cancellation or disconnection; invalidate deleted and cleared entries and prefer current cached values.
 - Wrap long settings labels so their switches remain visible in narrow, enlarged windows.
 - Report the model that returned each page-translation result, including cache hits and fast fallback requests. Keep page request activity and result identity independent of summary, selection and input panels so the popup reflects the page's own state.
 
