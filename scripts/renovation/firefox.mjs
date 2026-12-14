@@ -381,7 +381,10 @@ try {
 		result.calls[0].ids,
 		[100, 101, 102, 103, 104, 105, 106, 107],
 	);
-	await page.screenshot({ path: resolve(out, "translated.png") });
+	await page.screenshot({
+		animations: "disabled",
+		path: resolve(out, "translated.png"),
+	});
 	await page.evaluate(() => {
 		const p = document.querySelector('[data-source="100"]');
 		p.dataset.source = "500";
@@ -423,7 +426,10 @@ try {
 	await page.locator('button[data-tip="Translate"]').click();
 	await page.getByText("译文 800", { exact: false }).waitFor();
 	assert.deepEqual(result.calls.at(-1).ids, [800]);
-	await page.screenshot({ path: resolve(out, "selection-translated.png") });
+	await page.screenshot({
+		animations: "disabled",
+		path: resolve(out, "selection-translated.png"),
+	});
 	const close = page.getByRole("button", { name: "Close", exact: true });
 	await close.focus();
 	await page.keyboard.press("Enter");
@@ -493,7 +499,10 @@ try {
 	await page.goto(`http://127.0.0.1:${apiPort}/article?start=1100`);
 	await pageCommand("summary");
 	await page.getByText("译文 1100", { exact: false }).waitFor();
-	await page.screenshot({ path: resolve(out, "summary.png") });
+	await page.screenshot({
+		animations: "disabled",
+		path: resolve(out, "summary.png"),
+	});
 	for (const language of ["zh_CN", "en"])
 		for (const theme of ["light", "dark"]) {
 			await updateBasic({ language, theme });
@@ -510,6 +519,7 @@ try {
 					(theme === "light" ? "cmyk" : "forest"),
 			);
 			await page.screenshot({
+				animations: "disabled",
 				path: resolve(out, `summary-${language}-${theme}.png`),
 			});
 		}
@@ -601,7 +611,10 @@ try {
 				() =>
 					document.querySelectorAll("[data-pt-translation-text]").length === 1,
 			);
-			await page.screenshot({ path: resolve(out, `bilingual-${label}.png`) });
+			await page.screenshot({
+				animations: "disabled",
+				path: resolve(out, `bilingual-${label}.png`),
+			});
 			await page.keyboard.press("Alt+t");
 			await page.waitForFunction(
 				() =>
@@ -613,7 +626,10 @@ try {
 					`button[data-tip="${language === "en" ? "Translate" : "翻译"}"]`,
 				)
 				.waitFor();
-			await page.screenshot({ path: resolve(out, `selection-${label}.png`) });
+			await page.screenshot({
+				animations: "disabled",
+				path: resolve(out, `selection-${label}.png`),
+			});
 			await page.locator("body").click({ position: { x: 2, y: 2 } });
 			const settingsView = await openExtension("options");
 			await settingsView.waitFor('[data-nav="basic"]');
