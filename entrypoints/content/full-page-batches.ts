@@ -41,6 +41,7 @@ export function createFullPageBatches(
 		texts: string[],
 		signal: AbortSignal,
 	) => Promise<TranslationResponse<string[]> | null>,
+	onIdle?: () => void,
 ) {
 	let currentLimits = limits;
 	const pending = new Set<DOMSection>();
@@ -60,6 +61,8 @@ export function createFullPageBatches(
 	// reading ahead never waits for a model slot. Without one, a batch is read
 	// only when it can be translated straight away.
 	const canRead = () => (probe ? !probing : hasRoom());
+	const isIdle = () =>
+		!pending.size && !carry && !running.size && !misses.size && !probing;
 
 	function schedule() {
 		if (controller.signal.aborted || cancelStep) return;
@@ -67,6 +70,7 @@ export function createFullPageBatches(
 		// tab, where every timer step would wait for the next full second.
 		if ((hasRoom() && misses.size) || (canRead() && (pending.size || carry)))
 			cancelStep = nextTask(dispatch);
+		else if (isIdle()) onIdle?.();
 	}
 
 	function start(batch: FullPageBatch) {
@@ -257,6 +261,9 @@ export function createFullPageBatches(
 	});
 
 	return {
+		get isIdle() {
+			return isIdle();
+		},
 		stats: () => ({
 			pending: pending.size + (carry ? 1 : 0),
 			running: running.size,
@@ -282,6 +289,7 @@ export function createFullPageBatches(
 			pending.delete(section);
 			if (carry?.[0] === section) carry = undefined;
 			owners.get(section)?.remove(section);
+			schedule();
 		},
 	};
 }

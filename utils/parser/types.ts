@@ -9,6 +9,7 @@ export interface State {
 	promoteTextTags: Set<string>;
 	blockTags: Set<string>;
 	listenNew: boolean;
+	onScanActivity?: (active: boolean) => void;
 	judgeFn?: JudgeFn;
 	extraTextFilter?: RegExp;
 }
@@ -24,6 +25,8 @@ export interface Options {
 	promoteTextTags?: string[];
 	blockTags?: string[];
 	listenNew?: boolean;
+	/** True while known roots or reveal checks remain to be scanned. */
+	onScanActivity?: (active: boolean) => void;
 	extraTextFilters?: RegExp[];
 	judgeFn?: JudgeFn;
 	appendGenerators?: ChainedGeneratorFn[];

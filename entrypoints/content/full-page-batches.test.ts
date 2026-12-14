@@ -19,6 +19,43 @@ const limits = {
 	tokensPerMinute: 1000,
 };
 
+test("idle waits for pending cache probes and outstanding model batches", async () => {
+	const first = Promise.withResolvers<null>();
+	const hit = Promise.withResolvers<FullPageBatch>();
+	const idle = Promise.withResolvers<void>();
+	const published: FullPageBatch[] = [];
+	let queue!: ReturnType<typeof createFullPageBatches>;
+	const stop = createRoot((dispose) => {
+		queue = createFullPageBatches(
+			{ ...limits, maxBatchSize: 1 },
+			(batch) => {
+				published.push(batch);
+				if (published.length === 2) hit.resolve(batch);
+			},
+			() => {},
+			async (texts) =>
+				texts[0] === "missing"
+					? first.promise
+					: { output: ["cached"], skipped: false },
+			() => idle.resolve(),
+		);
+		queue.add(section("missing"));
+		queue.add(section("hit"));
+		return dispose;
+	});
+	try {
+		expect(queue.isIdle).toBe(false);
+		first.resolve(null);
+		await hit.promise;
+		expect(queue.isIdle).toBe(false);
+		published[0].settled();
+		await idle.promise;
+		expect(queue.isIdle).toBe(true);
+	} finally {
+		stop();
+	}
+});
+
 test("a cache miss uses an available model slot before another scan task", async () => {
 	const tasks: (() => void)[] = [];
 	const realMessageChannel = globalThis.MessageChannel;

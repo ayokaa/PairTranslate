@@ -524,6 +524,7 @@ export async function* elementWalker(state: State): SectionGenerator {
 	const onAbort = () => notifier.notify();
 	state.signal?.addEventListener("abort", onAbort);
 	try {
+		state.onScanActivity?.(true);
 		for await (const root of state.roots) {
 			if (state.signal?.aborted) return;
 			observeElement(root);
@@ -531,6 +532,7 @@ export async function* elementWalker(state: State): SectionGenerator {
 			yield* findTextElementsAndSplit(root, true);
 		}
 		if (state.listenNew) window.addEventListener("resize", onResize);
+		if (!rootsList.length && !revealWatches.size) state.onScanActivity?.(false);
 
 		// Single scans can read the rest of the page before waiting for just the
 		// pending paragraphs. A caller's abort also ends that wait.
@@ -540,6 +542,7 @@ export async function* elementWalker(state: State): SectionGenerator {
 		) {
 			if (rootsList.length === 0) await notifier.wait();
 			if (state.signal?.aborted) break;
+			state.onScanActivity?.(true);
 			const pendingRoots = rootsList.splice(0);
 			const seen = new WeakSet<Node>();
 			let root: Node | undefined;
@@ -570,9 +573,12 @@ export async function* elementWalker(state: State): SectionGenerator {
 				await scanner?.return?.(undefined);
 				scanner = undefined;
 				pendingRoots.length = 0;
+				if (!rootsList.length && !revealWatches.size)
+					state.onScanActivity?.(false);
 			}
 		}
 	} finally {
+		state.onScanActivity?.(false);
 		state.signal?.removeEventListener("abort", onAbort);
 		cleanup();
 	}
@@ -789,6 +795,7 @@ export function getState(options: Options = {}): State {
 		),
 		judgeFn: options.judgeFn,
 		listenNew: options.listenNew ?? true,
+		onScanActivity: options.onScanActivity,
 		extraTextFilter: options.extraTextFilters
 			? new RegExp(options.extraTextFilters.map((r) => r.source).join("|"), "i")
 			: undefined,

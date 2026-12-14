@@ -46,6 +46,7 @@ export default defineBackground(() => {
 			ping: async () => "pong",
 
 			cachedUnary: translateService.cachedUnary,
+			cacheSnapshot: translateService.cacheSnapshot,
 			unary: translateService.unary,
 			stream: translateService.stream,
 			clearCache: translateService.clearCache,

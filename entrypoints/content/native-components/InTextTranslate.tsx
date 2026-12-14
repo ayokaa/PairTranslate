@@ -155,6 +155,7 @@ export function useInTextPageContext(active: () => boolean) {
 }
 
 interface BatchRenderProps {
+	cacheSnapshot?: string;
 	pageContext: ReturnType<typeof useInTextPageContext>;
 	onSettled?: () => void;
 	takeCached?: FullPageBatch["takeCached"];
@@ -192,6 +193,7 @@ export const BatchRender = (props: BatchRenderProps) => {
 		promptId: PROMPT_ID.batchTranslate,
 		takeCached: props.takeCached,
 		cacheEnabled: () => !settings.debug?.disableCache,
+		cacheSnapshot: () => props.cacheSnapshot,
 		requestScope: () => {
 			const selection =
 				websiteRule.inTextTranslateModel ??

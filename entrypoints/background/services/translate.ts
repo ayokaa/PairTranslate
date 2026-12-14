@@ -77,6 +77,7 @@ import {
 	recordTranslationStats,
 } from "~/utils/translation-stats";
 import type { TranslateContext } from "~/utils/types";
+import { createCacheSnapshots } from "./cache-snapshots";
 import { mergeTranslationResults } from "./translation-results";
 
 const SINGLE_TEXT_SERVICES = new Set(["deeplx", "browser"]);
@@ -244,11 +245,29 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 	const promptCache = new Map<string, CompiledPrompt>();
 	const clientCache = new Map<string, LLMClient>();
 	const connectionFingerprints = new Map<string, string>();
+	const cacheSnapshots = createCacheSnapshots<CachedValue>();
 	const resultCache = createLRUStorage<CachedValue>(
 		"translate-cache",
 		STORAGE_KEYS.cache,
 		settings.queue.cacheSize,
+		(key) =>
+			!settings.debug.disableCache && key instanceof ArrayBuffer
+				? cacheSnapshots.prepareEviction(key)
+				: undefined,
 	);
+	const getCacheEntries = async (keys: ArrayBuffer[], snapshot?: string) => {
+		if (settings.debug.disableCache) return keys.map(() => undefined);
+		let current: (CachedValue | undefined)[];
+		try {
+			current = await resultCache.getMany(keys);
+		} catch (error) {
+			console.debug("Translation cache read failed", error);
+			current = keys.map(() => undefined);
+		}
+		return keys.map(
+			(key, index) => current[index] ?? cacheSnapshots.get(snapshot, key),
+		);
+	};
 
 	const getCacheEntry = async (key: ArrayBuffer) => {
 		if (settings.debug.disableCache) {
@@ -286,11 +305,14 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		}
 	};
 	const deleteCacheEntry = async (key: ArrayBuffer) => {
+		cacheSnapshots.delete(key);
 		if (settings.debug.disableCache) return;
 		try {
 			await resultCache.del(key);
 		} catch (error) {
 			console.debug("Translation cache deletion failed", error);
+		} finally {
+			cacheSnapshots.delete(key);
 		}
 	};
 
@@ -532,6 +554,11 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 	});
 
 	listenSettings((next) => {
+		if (
+			next.debug.disableCache ||
+			next.queue.cacheSize < settings.queue.cacheSize
+		)
+			cacheSnapshots.clear();
 		settings = next;
 		promptCache.clear();
 		clientCache.clear();
@@ -1184,15 +1211,10 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				await Promise.all(entryKeys.map(deleteCacheEntry));
 				cacheState.missing = payloadArray.map((_, index) => index);
 			} else {
-				let cachedEntries: (CachedValue | undefined)[];
-				try {
-					cachedEntries = settings.debug.disableCache
-						? entryKeys.map(() => undefined)
-						: await resultCache.getMany(entryKeys);
-				} catch (error) {
-					console.debug("Translation cache read failed", error);
-					cachedEntries = entryKeys.map(() => undefined);
-				}
+				const cachedEntries = await getCacheEntries(
+					entryKeys,
+					options.cacheSnapshot,
+				);
 
 				let hitEntries = 0;
 				let hitChars = 0;
@@ -1990,6 +2012,9 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 	}
 
 	return {
+		cacheSnapshot(_meta?: unknown, signal?: AbortSignal) {
+			return cacheSnapshots.capture(signal ?? new AbortController().signal);
+		},
 		async cachedUnary(
 			ctx: TranslateContext,
 			options: TranslateOptions,
@@ -2173,8 +2198,13 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			})();
 		},
 		async clearCache() {
+			cacheSnapshots.clear();
 			languageCache.clear();
-			await resultCache.clear();
+			try {
+				await resultCache.clear();
+			} finally {
+				cacheSnapshots.clear();
+			}
 		},
 		async cacheStats() {
 			return resultCache.stats();

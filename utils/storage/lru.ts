@@ -32,6 +32,7 @@ export function createLRUStorage<TSchema>(
 	dbName: string = "pair-translate",
 	storeName: string,
 	maxSize: number,
+	beforeEvict?: (key: Key) => ((value: TSchema) => void) | undefined,
 ) {
 	let connection: Promise<IDBDatabase> | undefined;
 	const usageStoreName = `__${storeName}_usage`;
@@ -104,6 +105,15 @@ export function createLRUStorage<TSchema>(
 	};
 	const get = async (key: Key) => (await getMany([key]))[0];
 
+	const retainEvicted = (store: IDBObjectStore, key: Key) => {
+		const retain = beforeEvict?.(key);
+		if (!retain) return;
+		const request = store.get(key);
+		request.onsuccess = () => {
+			if (request.result !== undefined) retain(request.result);
+		};
+	};
+
 	// Write a batch and evict any overflow inside a single transaction so large
 	// translation batches do not spawn hundreds of competing write transactions.
 	const setMany = async (
@@ -136,6 +146,7 @@ export function createLRUStorage<TSchema>(
 					const cursor = (event.target as IDBRequest<IDBCursorWithValue>)
 						.result;
 					if (cursor && excess > 0) {
+						retainEvicted(dataStore, cursor.value.key);
 						dataStore.delete(cursor.value.key);
 						cursor.delete();
 						excess--;
@@ -195,6 +206,7 @@ export function createLRUStorage<TSchema>(
 						const lruKey = cursor.value.key;
 
 						// Delete data and usage entry
+						retainEvicted(dataStore, lruKey);
 						dataStore.delete(lruKey);
 						cursor.delete(); // Removes from usageStore efficiently
 

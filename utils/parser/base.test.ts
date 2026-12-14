@@ -28,6 +28,32 @@ const collectSections = async (
 };
 
 describe("domListener", () => {
+	test("a scan stays active until every known root has been consumed", async () => {
+		const roots = [document.createElement("p"), document.createElement("p")];
+		roots[0].textContent = "First source paragraph";
+		roots[1].textContent = "Second source paragraph";
+		document.body.append(...roots);
+		const sources: DOMSection[] = [];
+		const endedAt: number[] = [];
+		let active = false;
+		for await (const section of domListener({
+			roots,
+			listenNew: false,
+			filterInteractive: false,
+			onScanActivity(value) {
+				active = value;
+				if (!value) endedAt.push(sources.length);
+			},
+		})) {
+			expect(active).toBe(true);
+			sources.push(section);
+		}
+		expect(sources).toHaveLength(2);
+		expect(active).toBe(false);
+		expect(endedAt.length).toBeGreaterThan(0);
+		expect(endedAt.every((count) => count === 2)).toBe(true);
+	});
+
 	test("promotes fully styled paragraphs by default", async () => {
 		// A paragraph whose text is entirely wrapped in inline elements
 		// (italics, links, highlights) has no direct text node of its own.

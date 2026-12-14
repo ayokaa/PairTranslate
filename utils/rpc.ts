@@ -22,6 +22,7 @@ export interface CoreService extends RpcService {
 }
 
 export interface TranslateService extends RpcService {
+	cacheSnapshot(): AsyncGenerator<string>;
 	cachedUnary(
 		ctx: TranslateContext,
 		options: TranslateOptions,
@@ -46,6 +47,8 @@ export interface TranslateOptions extends ModelSelectionSettings {
 	promptId: string;
 	cleanCache?: boolean;
 	thinCache?: boolean;
+	/** Evicted cache entries retained until the scan and pending batches finish. */
+	cacheSnapshot?: string;
 	srcLang: string;
 	dstLang: string;
 }
