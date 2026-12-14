@@ -215,6 +215,7 @@ test("a cache-only hit needs neither page context nor the model queue", async ()
 		segments,
 	);
 	expect(response?.output).toEqual(segments.map(cached));
+	expect(response?.modelId).toBe(MODEL);
 	expect(enqueued).toEqual([]);
 	expect(statDeltas).toEqual([
 		{ cacheHits: segments.length, chars: segments.join("").length },

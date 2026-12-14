@@ -7,10 +7,6 @@ export const extractContextFromSelection = (
 		return null;
 	}
 
-	if (!selection || selection.rangeCount === 0) {
-		return null;
-	}
-
 	const range = selection.getRangeAt(0);
 	const selectedText = range.toString();
 

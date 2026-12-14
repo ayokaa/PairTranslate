@@ -131,6 +131,8 @@ add = "Add"
 edit = "Edit"
 delete = "Delete"
 close = "Close"
+pin = "Pin panel"
+unpin = "Unpin panel"
 loading = "Loading..."
 processing = "Processing..."
 enabled = "Enabled"
@@ -843,6 +845,7 @@ streamFailed = "Failed to set stream"
 # RPC System Errors
 
 [errors.rpc]
+connectionClosed = "The connection was interrupted. Try again."
 transportDisposed = "Transport has been closed"
 streamError = "Error sending stream"
 

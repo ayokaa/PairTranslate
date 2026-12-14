@@ -3,8 +3,10 @@ import App from "~/entrypoints/content/App";
 import { mountOverlay } from "~/entrypoints/content/overlay";
 import {
 	CONTENT_COMMAND_EVENT,
+	CONTENT_SELECTION_ACTION_EVENT,
 	CONTENT_TRANSLATE_EVENT,
 } from "~/entrypoints/content/runtime-api";
+import { publishSelection } from "~/entrypoints/content/selection";
 import {
 	initializeWebAdaptation,
 	runWebAdaptation,
@@ -84,7 +86,19 @@ export default defineUnlistedScript(() => {
 							detail: action.enabled,
 						}),
 					);
-				else if (action.kind === "event") replay(action.event);
+				else if (action.kind === "event") {
+					if (
+						action.event instanceof MouseEvent &&
+						action.event.type === "mouseup"
+					)
+						publishSelection(action.event);
+					else replay(action.event);
+				} else if (action.kind === "selection")
+					window.dispatchEvent(
+						new CustomEvent(CONTENT_SELECTION_ACTION_EVENT, {
+							detail: action,
+						}),
+					);
 				else if (action.kind === "summary")
 					window.dispatchEvent(
 						new CustomEvent(CONTENT_COMMAND_EVENT, {

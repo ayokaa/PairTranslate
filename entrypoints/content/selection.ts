@@ -1,84 +1,67 @@
 import { hasMeaningfulChars } from "~/utils/blank";
+import { CONTENT_SELECTION_EVENT } from "./runtime-api";
 import type { SelectEvent } from "./types";
 
-export async function* selectionListener() {
-	let cancel: (() => void) | undefined;
-	try {
-		while (true) {
-			const { promise, resolve } = Promise.withResolvers<SelectEvent>();
-			cancel = listener(resolve);
-			yield await promise;
+export function publishSelection(event: MouseEvent) {
+	const selection = window.getSelection();
+	if (!selection || !hasMeaningfulChars(selection.toString().trim())) return;
+	window.dispatchEvent(
+		new CustomEvent<SelectEvent>(CONTENT_SELECTION_EVENT, {
+			detail: {
+				selection,
+				position: { x: event.clientX, y: event.clientY },
+			},
+		}),
+	);
+}
+
+export async function* selectionListener(signal: AbortSignal) {
+	while (!signal.aborted) {
+		const { promise, resolve } = Promise.withResolvers<
+			SelectEvent | undefined
+		>();
+		const cancel = listener(resolve);
+		const abort = () => {
+			cancel();
+			resolve(undefined);
+		};
+		signal.addEventListener("abort", abort, { once: true });
+		try {
+			const event = await promise;
+			if (event && !signal.aborted) yield event;
+		} finally {
+			cancel();
+			signal.removeEventListener("abort", abort);
 		}
-	} finally {
-		cancel?.();
 	}
 }
 
 const listener = (callback: (data: SelectEvent) => void) => {
-	let canceled = false;
-	let id: NodeJS.Timeout | undefined;
+	let active = true;
+	let selecting = false;
 	const cancel = () => {
-		canceled = true;
-		if (id !== undefined) clearTimeout(id);
+		active = false;
+		document.removeEventListener("selectstart", start);
+		document.removeEventListener("mouseup", finish);
+		document.removeEventListener("touchend", finish);
 	};
-
-	const work = async () => {
-		const { promise: sPromise, resolve: sResolve } =
-			Promise.withResolvers<Event>();
-		const { promise: pointerPromise, resolve: pointerResolve } =
-			Promise.withResolvers<MouseEvent | TouchEvent>();
-		try {
-			document.addEventListener("selectstart", sResolve, {
-				once: true,
-				passive: true,
-			});
-			const _sData = await sPromise;
-
-			const mouseupHandler = (e: MouseEvent) => pointerResolve(e);
-			const touchendHandler = (e: TouchEvent) => pointerResolve(e);
-
-			document.addEventListener("mouseup", mouseupHandler, {
-				once: true,
-				passive: true,
-			});
-			document.addEventListener("touchend", touchendHandler, {
-				once: true,
-				passive: true,
-			});
-
-			const pointerData = await pointerPromise;
-
-			document.removeEventListener("mouseup", mouseupHandler);
-			document.removeEventListener("touchend", touchendHandler);
-
-			const selection = window.getSelection();
-			const text = selection?.toString().trim();
-			if (selection && hasMeaningfulChars(text)) {
-				let x: number;
-				let y: number;
-
-				if (pointerData instanceof MouseEvent) {
-					x = pointerData.clientX;
-					y = pointerData.clientY;
-				} else {
-					const touch = pointerData.changedTouches[0];
-					x = touch.clientX;
-					y = touch.clientY;
-				}
-
-				callback({
-					selection,
-					position: { x, y },
-				});
-				return;
-			}
-
-			if (!canceled) id = setTimeout(work, 0);
-		} finally {
-			document.removeEventListener("selectstart", sResolve);
-		}
+	const finish = (pointer: MouseEvent | TouchEvent) => {
+		if (!active || !selecting) return;
+		selecting = false;
+		document.removeEventListener("mouseup", finish);
+		document.removeEventListener("touchend", finish);
+		const selection = window.getSelection();
+		if (!selection || !hasMeaningfulChars(selection.toString().trim())) return;
+		const point =
+			pointer instanceof MouseEvent ? pointer : pointer.changedTouches[0];
+		cancel();
+		callback({ selection, position: { x: point.clientX, y: point.clientY } });
 	};
-	id = setTimeout(work, 0);
-
+	const start = () => {
+		selecting = true;
+		document.addEventListener("mouseup", finish, { passive: true });
+		document.addEventListener("touchend", finish, { passive: true });
+	};
+	document.addEventListener("selectstart", start, { passive: true });
 	return cancel;
 };

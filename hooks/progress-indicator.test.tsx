@@ -164,10 +164,32 @@ test("switches progress queue status to fallback while primary is degraded and r
 		expect(ctx.status()?.modelId).toBe(PRIMARY_ID);
 		expect(channels.get(FALLBACK_ID)?.aborted).toBe(true);
 
+		// An immediate fallback result can finish before its queue status arrives.
+		ctx.recordResult(FALLBACK_ID);
 		end1();
 		end2();
 		await flush();
+		expect(window.__ptProgress?.modelId).toBe(FALLBACK_ID);
 		expect(channels.get(PRIMARY_ID)?.aborted).toBe(true);
+		const endSummary = ctx.beginRequest(PRIMARY_ID);
+		await flush();
+		channels.get(PRIMARY_ID)?.push({
+			modelId: PRIMARY_ID,
+			queued: 0,
+			running: 1,
+			tokensAvailable: 900,
+			tokensPerMinute: 1000,
+			requestConcurrency: 1,
+		});
+		await flush();
+		expect(ctx.status()?.modelId).toBe(PRIMARY_ID);
+		expect(window.__ptProgress?.modelId).toBe(FALLBACK_ID);
+		expect(
+			Array.from(window.__ptProgress?.requests.values() ?? []).filter(
+				(request) => request.kind === "page",
+			),
+		).toHaveLength(0);
+		endSummary();
 	} finally {
 		dispose();
 		host.remove();

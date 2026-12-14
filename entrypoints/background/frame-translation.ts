@@ -2,6 +2,7 @@ import type { Browser } from "#imports";
 import {
 	createFrameTranslationStateMessage,
 	FRAME_TRANSLATION_PORT_NAME,
+	type FrameTranslationStateMessage,
 	isFrameTranslationStateMessage,
 } from "~/utils/frame-translation";
 import { getSummaryFrameUrl } from "~/utils/summary/frame";
@@ -14,6 +15,12 @@ type TabFrameState = {
 
 export class FrameTranslationRelay {
 	private readonly tabs = new Map<number, TabFrameState>();
+	constructor(
+		private readonly recover?: (
+			tabId: number,
+			message: FrameTranslationStateMessage,
+		) => void,
+	) {}
 
 	findSummaryFrame(tabId: number, url: string): number | undefined {
 		const expectedUrl = getSummaryFrameUrl(url);
@@ -65,6 +72,11 @@ export class FrameTranslationRelay {
 
 			state.enabled = message.enabled;
 			this.broadcastToChildFrames(state);
+			if (message.recover === true)
+				this.recover?.(
+					tabId,
+					createFrameTranslationStateMessage(message.enabled),
+				);
 		};
 		const handleDisconnect = () => {
 			port.onMessage.removeListener(handleMessage);

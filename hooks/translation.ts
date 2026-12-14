@@ -168,6 +168,7 @@ export function createBatchTranslation(
 			setError({ to: len - 1 }, e);
 			setTextResult({ to: len - 1 }, undefined);
 			setSkipped(Array.from({ length: len }, () => false));
+			progressCtx?.recordResult?.();
 		});
 
 	const setAllLoading = (len: number) =>
@@ -190,6 +191,7 @@ export function createBatchTranslation(
 			setError({ to: len - 1 }, undefined);
 			setTextResult(Array.from({ length: len }, () => undefined));
 			setSkipped(Array.from({ length: len }, () => true));
+			progressCtx?.recordResult?.();
 		});
 	const clearAll = () =>
 		batch(() => {
@@ -250,6 +252,7 @@ export function createBatchTranslation(
 				setTextResult({ from: translated.length, to: len - 1 }, undefined);
 			});
 		}
+		progressCtx?.recordResult?.(normalized.modelId);
 	};
 
 	const translate = (texts: string[], cleanCache = false) => {
@@ -331,6 +334,7 @@ export function createBatchTranslation(
 				endTracking = progressCtx?.beginRequest(
 					modelRequest.modelId,
 					modelRequest.fallback?.modelId,
+					"page",
 				);
 				await beforeTranslate?.();
 				if (abortController.signal.aborted) return;
@@ -395,6 +399,7 @@ export function createBatchTranslation(
 				endTracking = progressCtx?.beginRequest(
 					modelRequest.modelId,
 					modelRequest.fallback?.modelId,
+					"page",
 				);
 				await options.beforeTranslate?.();
 				if (abortController.signal.aborted) return;
@@ -413,6 +418,7 @@ export function createBatchTranslation(
 				);
 				if (abortController.signal.aborted) return;
 				const normalized = normalizeUnaryResponse<string | string[]>(resp);
+				progressCtx?.recordResult?.(normalized.modelId);
 				const itemError = normalized.errors?.[0];
 				if (itemError) {
 					batch(() => {

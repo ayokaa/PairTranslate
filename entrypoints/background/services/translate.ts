@@ -1262,7 +1262,9 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				type: "thin",
 				entries: cachedValues.length,
 			});
-			return createTranslationResponse(payload, cachedValues, promptId);
+			return createTranslationResponse(payload, cachedValues, promptId, {
+				modelId: options.modelId,
+			});
 		}
 		if (!cached) return undefined;
 		await applyDebugLatency();
@@ -1276,6 +1278,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			chars: payloadChars(payload),
 		});
 		return createTranslationResponse(payload, cached.output, promptId, {
+			modelId: options.modelId,
 			reasoning: cached.reasoning,
 		});
 	};
@@ -1545,6 +1548,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		});
 		return {
 			value: createTranslationResponse(payload, finalValue, promptId, {
+				modelId,
 				reasoning,
 				errors: itemErrors,
 			}),
@@ -1698,17 +1702,20 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			fallbackResp: TranslationResponse<unknown>,
 		): TranslationResponse<unknown> =>
 			partialPrimaryThin?.payloadArray && partialPrimaryThin.thinCacheState
-				? mergeTranslationResults(
-						partialPrimaryThin.payloadArray,
-						primaryOptions.promptId,
-						partialPrimaryThin.thinCacheState.values,
-						[
-							{
-								indices: partialPrimaryThin.thinCacheState.missing,
-								response: fallbackResp,
-							},
-						],
-					)
+				? {
+						...mergeTranslationResults(
+							partialPrimaryThin.payloadArray,
+							primaryOptions.promptId,
+							partialPrimaryThin.thinCacheState.values,
+							[
+								{
+									indices: partialPrimaryThin.thinCacheState.missing,
+									response: fallbackResp,
+								},
+							],
+						),
+						...(fallbackResp.modelId ? { modelId: fallbackResp.modelId } : {}),
+					}
 				: fallbackResp;
 
 		const canSubBatch =
@@ -1826,6 +1833,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					: { indices: groups[index], error: entry.reason },
 			),
 		);
+		mergedResponse.modelId = effectiveFallbackOptions.modelId;
 		if (!useThinCache && !mergedResponse.errors && fallbackPrepared.cacheKey) {
 			await setCacheEntry(fallbackPrepared.cacheKey, {
 				output: mergedResponse.output,

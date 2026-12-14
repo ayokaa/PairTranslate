@@ -3,6 +3,10 @@
 ## Unreleased
 
 - Dispatch cache-missed page batches as soon as a model slot is available, without waiting for an additional scan task.
+- Wrap long settings labels so their switches remain visible in narrow, enlarged windows.
+- Report the model that returned each page-translation result, including cache hits and fast fallback requests. Keep page request activity and result identity independent of summary, selection and input panels so the popup reflects the page's own state.
+
+- Keep the selection menu in the browsing controls and load translation or explanation panels only after an action, preserving the selected text through loading. Recover frame communication and establish a fresh RPC connection after a background restart without replaying submitted requests.
 - Merge cached items and fallback sub-batches by their original positions, reuse source-language detection and model selection, and keep successful translations available when cache storage fails. When the primary model cannot be resolved, validate the backup prompt and serve its cached results before preparing page context.
 
 - Load only the selected settings section, add localized search that focuses the requested control, and retain navigation history and Prompt deep links. Read cache details on demand, refresh after clearing, and protect unsaved editors when changing sections.

@@ -5,11 +5,13 @@ import FloatingBall from "~/entrypoints/content/components/FloatingBall";
 import FourFingerTap from "~/entrypoints/content/components/FourFingerTap";
 import InTextTranslator from "~/entrypoints/content/components/InTextTranslator";
 import ProgressIndicator from "~/entrypoints/content/components/ProgressIndicator";
+import TipRenderer from "~/entrypoints/content/components/TipRenderer";
 import { mountOverlay } from "~/entrypoints/content/overlay";
 import type {
 	ContentHandle,
 	ContentStartOptions,
 } from "~/entrypoints/content/runtime-api";
+import { publishSelection } from "~/entrypoints/content/selection";
 import {
 	getTranslationObservationCount,
 	OBSERVATION_EVENT,
@@ -63,6 +65,12 @@ const Shell = (
 		if (action.kind === "translate") translation.toggle(action.enabled);
 		else if (action.kind === "controls") setControls(isTop && action.visible);
 		else if (action.kind === "inspect") return getTranslationLifecycle();
+		else if (
+			action.kind === "event" &&
+			action.event instanceof MouseEvent &&
+			action.event.type === "mouseup"
+		)
+			publishSelection(action.event);
 	});
 	createKeyboardShortcut(
 		() => settings.basic.keyboardShortcut,
@@ -82,14 +90,6 @@ const Shell = (
 		{ enabled: () => controls() && settings.basic.keyboardShortcutSummarizes },
 	);
 	onMount(() => props.ready());
-	const selection = (event: Event) => {
-		if (
-			controls() &&
-			settings.basic.selectionPopupEnabled &&
-			window.getSelection()?.toString().trim()
-		)
-			props.onAction({ kind: "event", event });
-	};
 	const modifier = (event: KeyboardEvent) => {
 		if (
 			controls() &&
@@ -100,10 +100,8 @@ const Shell = (
 			props.onAction({ kind: "event", event });
 	};
 	if (isTop) {
-		document.addEventListener("mouseup", selection);
 		document.addEventListener("keydown", modifier, true);
 		onCleanup(() => {
-			document.removeEventListener("mouseup", selection);
 			document.removeEventListener("keydown", modifier, true);
 		});
 	}
@@ -120,6 +118,7 @@ const Shell = (
 					/>
 				</Show>
 				<FourFingerTap onToggle={() => translation.toggle()} />
+				<TipRenderer onAction={props.onAction} />
 				<ProgressIndicator />
 			</Show>
 			<Show when={translation.enabled()}>

@@ -1,5 +1,4 @@
 import { createEffect, onCleanup, onMount } from "solid-js";
-import { browser } from "#imports";
 import { createTranslationStyle } from "@/hooks/translation-style";
 import { useSettings } from "~/hooks/settings";
 import { useWebsiteRule } from "~/hooks/website-rule";
@@ -37,21 +36,6 @@ export const ContentStyle = () => {
 
 		document.head.appendChild(style);
 		onCleanup(() => style.remove());
-	});
-
-	return null;
-};
-
-export const KatexStyle = () => {
-	const link = document.createElement("link");
-	const url = browser.runtime.getURL("/katex/katex.min.css");
-	link.setAttribute(DATA_STYLE, "");
-	link.setAttribute("rel", "stylesheet");
-	link.setAttribute("href", url);
-
-	onMount(() => {
-		document.head.appendChild(link);
-		onCleanup(() => link.remove());
 	});
 
 	return null;

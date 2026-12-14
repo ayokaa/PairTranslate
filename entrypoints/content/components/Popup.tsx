@@ -38,7 +38,28 @@ type PopupState = typeof DEFAULT_STATE & { callbacks?: PopupCallbacks };
 export interface PopupCallbacks {
 	onMoveEnd?: (x: number, y: number) => void;
 	onResizeEnd?: (width: number, height: number) => void;
+	focusTarget?: HTMLElement;
 }
+
+const activeElement = () => {
+	let element = document.activeElement;
+	while (element?.shadowRoot?.activeElement)
+		element = element.shadowRoot.activeElement;
+	return element instanceof HTMLElement ? element : undefined;
+};
+const restoreFocus = (element?: HTMLElement) => {
+	if (!element?.isConnected) return;
+	if (!element.hasAttribute("tabindex") && element.tabIndex < 0) {
+		element.setAttribute("tabindex", "-1");
+		const cleanup = () => element.removeAttribute("tabindex");
+		element.addEventListener("blur", cleanup, { once: true });
+		element.focus({ preventScroll: true });
+		if (activeElement() !== element) {
+			element.removeEventListener("blur", cleanup);
+			cleanup();
+		}
+	} else element.focus({ preventScroll: true });
+};
 
 export interface PopupActions {
 	togglePin: () => void;
@@ -72,7 +93,10 @@ export const PopupProvider = (props: { children: JSX.Element }) => {
 				...DEFAULT_STATE,
 				...inputState,
 				zIndex,
-				callbacks,
+				callbacks: {
+					...callbacks,
+					focusTarget: callbacks?.focusTarget ?? activeElement(),
+				},
 			});
 			setPopups(lastIdx, state);
 
@@ -136,6 +160,10 @@ interface ImplProps extends PopupState {
 }
 const PopupImpl = (props: ImplProps) => {
 	const [ref, setRef] = createSignal<HTMLDivElement>();
+	const dismiss = () => {
+		props.setState("visible", false);
+		restoreFocus(props.callbacks?.focusTarget);
+	};
 	const shouldRender = createAnimatedAppearance(ref, () => props.visible);
 	createEffect(
 		on(
@@ -299,6 +327,12 @@ const PopupImpl = (props: ImplProps) => {
 				<div
 					ref={setRef}
 					class="fixed bg-base-200/90 backdrop-blur-md text-base-content rounded-box pt-0 shadow-md shadow-base-200 flex flex-col"
+					onKeyDown={(event) => {
+						if (event.key === "Escape") {
+							event.stopPropagation();
+							dismiss();
+						}
+					}}
 					onPointerDown={props.onBringToFront}
 					style={{
 						left: `${props.x}px`,
@@ -327,6 +361,8 @@ const PopupImpl = (props: ImplProps) => {
 							class="z-10 rounded-none rounded-tl-(--radius-box)"
 							variant={props.pinned ? "primary" : "ghost"}
 							size="xs"
+							aria-label={t(props.pinned ? "common.unpin" : "common.pin")}
+							aria-pressed={props.pinned}
 							onClick={() => props.setState("pinned", (p) => !p)}
 						>
 							<Pin size={16} />
@@ -336,7 +372,8 @@ const PopupImpl = (props: ImplProps) => {
 							class="z-10 rounded-none rounded-tr-(--radius-box)"
 							variant="ghost"
 							size="xs"
-							onClick={() => props.setState("visible", false)}
+							aria-label={t("common.close")}
+							onClick={dismiss}
 						>
 							<X size={16} />
 						</Button>
@@ -346,6 +383,7 @@ const PopupImpl = (props: ImplProps) => {
 					</div>
 					<button
 						type="button"
+						aria-label={t("common.resize")}
 						class="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize touch-none select-none"
 						onPointerDown={(event) => startGesture("resize", event)}
 						onPointerMove={moveGesture}

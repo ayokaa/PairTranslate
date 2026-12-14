@@ -39,6 +39,8 @@ export default defineContentScript({
 		let loading: Promise<ContentHandle | undefined> | undefined;
 		let shellLoading: Promise<ContentHandle | undefined> | undefined;
 		let port: ReturnType<typeof browser.runtime.connect> | undefined;
+		let recoverFrames = false;
+		let selectionBeforeControls = false;
 		let translated = false;
 		let shortcut = "";
 		let summaryShortcut = "";
@@ -47,7 +49,9 @@ export default defineContentScript({
 		const pageStatus = () => ({
 			enabled,
 			translated,
-			running: window.__ptProgress?.requests.size ?? 0,
+			running: Array.from(window.__ptProgress?.requests.values() ?? []).filter(
+				(request) => request.kind === "page",
+			).length,
 			failed: document.querySelectorAll("[data-pt-error]").length,
 			modelId: window.__ptProgress?.modelId,
 		});
@@ -93,9 +97,17 @@ export default defineContentScript({
 				new CustomEvent(CONTENT_TRANSLATION_STATE_EVENT, { detail: next }),
 			);
 			try {
-				if (isTopFrame)
-					port?.postMessage(createFrameTranslationStateMessage(next));
+				if (isTopFrame) {
+					const recovering = recoverFrames;
+					recoverFrames = false;
+					if (enabled && !port) connect();
+					port?.postMessage({
+						...createFrameTranslationStateMessage(next),
+						...(recovering ? { recover: true } : {}),
+					});
+				}
 			} catch {
+				recoverFrames = isTopFrame && enabled;
 				/* Navigation closes the port. */
 			}
 		};
@@ -164,7 +176,15 @@ export default defineContentScript({
 			action?: ContentAction,
 		): Promise<ContentHandle | undefined> {
 			if (!enabled) return;
-			if (action?.kind === "translate" || action?.kind === "inspect") {
+			if (isTopFrame && !port) connect();
+			if (
+				action?.kind === "translate" ||
+				action?.kind === "inspect" ||
+				(!runtime &&
+					action?.kind === "event" &&
+					action.event instanceof MouseEvent &&
+					action.event.type === "mouseup")
+			) {
 				const handle = await startShell();
 				await handle?.command?.(action);
 				return handle;
@@ -173,12 +193,21 @@ export default defineContentScript({
 				if (action) await runtime.command?.(action);
 				return runtime;
 			}
-			if (action) pending.push(action);
+			if (action) {
+				const previous = pending.at(-1);
+				if (
+					action.kind !== "event" ||
+					previous?.kind !== "event" ||
+					previous.event !== action.event
+				)
+					pending.push(action);
+			}
 			if (loading) return loading;
 			const version = generation;
 			captureEvents(true);
 			loading = (async () => {
 				await importScript("content-runtime");
+				// The shell owns the live paragraphs and document styles.
 				await startShell();
 				if (!enabled || generation !== version) return;
 				const handle = await window.__ptStartRuntime?.(options(version));
@@ -212,6 +241,7 @@ export default defineContentScript({
 			publish(false);
 			captureEvents(false);
 			pending.length = 0;
+			selectionBeforeControls = false;
 			loading = undefined;
 			shellLoading = undefined;
 			shell?.dispose();
@@ -221,15 +251,22 @@ export default defineContentScript({
 		};
 		const connect = () => {
 			port?.disconnect();
-			port = browser.runtime.connect({ name: FRAME_TRANSLATION_PORT_NAME });
-			port.onMessage.addListener((message) => {
+			const connection = browser.runtime.connect({
+				name: FRAME_TRANSLATION_PORT_NAME,
+			});
+			port = connection;
+			connection.onMessage.addListener((message) => {
 				if (isTopFrame || !isFrameTranslationStateMessage(message)) return;
 				if (message.enabled)
 					void activate({ kind: "translate", enabled: true });
 				else stop();
 			});
-			port.onDisconnect.addListener(() => {
+			connection.onDisconnect.addListener(() => {
 				void browser.runtime.lastError;
+				if (port === connection) {
+					port = undefined;
+					recoverFrames = isTopFrame && enabled;
+				}
 			});
 			if (isTopFrame) publish(translated);
 		};
@@ -285,11 +322,47 @@ export default defineContentScript({
 			}
 		};
 		document.addEventListener("keydown", firstKey, true);
+		const selectionStart = () => {
+			if (isTopFrame && enabled && !shell && !runtime)
+				selectionBeforeControls = true;
+		};
+		document.addEventListener("selectstart", selectionStart);
+		const firstSelection = (event: MouseEvent) => {
+			const interrupted = selectionBeforeControls;
+			selectionBeforeControls = false;
+			if (
+				isTopFrame &&
+				enabled &&
+				(interrupted || !shell) &&
+				!runtime &&
+				!loading &&
+				initialSettings?.basic.selectionPopupEnabled &&
+				window.getSelection()?.toString().trim()
+			)
+				void activate({ kind: "event", event });
+		};
+		document.addEventListener("mouseup", firstSelection);
 		const messageListener: Parameters<
 			typeof browser.runtime.onMessage.addListener
 		>[0] = (message, _sender, respond) => {
 			if (!message || typeof message !== "object" || !("type" in message))
 				return;
+			if (!isTopFrame && isFrameTranslationStateMessage(message)) {
+				if (!enabled) {
+					respond(false);
+					return;
+				}
+				if (!port) connect();
+				if (message.enabled)
+					void activate({ kind: "translate", enabled: true }).then(() =>
+						respond(true),
+					);
+				else {
+					stop();
+					respond(true);
+				}
+				return true;
+			}
 			if (isTopFrame && message.type === PAGE_TRANSLATION_MESSAGE) {
 				if (message.action === "inspect") {
 					void Promise.resolve(
@@ -371,6 +444,8 @@ export default defineContentScript({
 		window.addEventListener("pageshow", pageShow);
 		ctx.onInvalidated(() => {
 			document.removeEventListener("keydown", firstKey, true);
+			document.removeEventListener("selectstart", selectionStart);
+			document.removeEventListener("mouseup", firstSelection);
 			enabled = false;
 			stop();
 			unlisten();

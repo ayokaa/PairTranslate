@@ -52,7 +52,11 @@ export function createClient<
 	M = unknown,
 	P = unknown,
 	E = unknown,
->(stateController: StateController<M, P, E>): Client<T> {
+>(
+	stateController:
+		| StateController<M, P, E>
+		| (() => Promise<StateController<M, P, E>>),
+): Client<T> {
 	const proxy: any = new Proxy(
 		{},
 		{
@@ -60,7 +64,6 @@ export function createClient<
 				if (prop === "then") return undefined; // Allow await on the proxy itself
 				const method = String(prop);
 				return (...payload: unknown[]) => {
-					const { state } = stateController;
 					const id = generateId();
 
 					let abortSignal: AbortSignal | undefined;
@@ -80,11 +83,23 @@ export function createClient<
 						} as NoMetaMessage<M, P, E>;
 					})();
 
-					const responseMessages = internalCall(
-						state,
-						startGenerator,
-						abortSignal,
-					);
+					const responseMessages = (async function* (): AsyncGenerator<
+						Message<M, P, E>,
+						unknown,
+						unknown
+					> {
+						abortSignal?.throwIfAborted();
+						const controller =
+							typeof stateController === "function"
+								? await stateController()
+								: stateController;
+						abortSignal?.throwIfAborted();
+						return yield* internalCall(
+							controller.state,
+							startGenerator,
+							abortSignal,
+						);
+					})();
 
 					let promise: Promise<unknown> | null = null;
 

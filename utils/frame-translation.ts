@@ -4,6 +4,7 @@ export const FRAME_TRANSLATION_PORT_NAME =
 export type FrameTranslationStateMessage = {
 	type: "frame-translation-state";
 	enabled: boolean;
+	recover?: boolean;
 };
 
 export const createFrameTranslationStateMessage = (

@@ -75,6 +75,7 @@ export interface State<M, T, E> {
 	inc: Map<RpcId, IncMessageQueue<M, T, E>>;
 	out: OutMessageQueue<M, T, E>;
 	logger: Logger;
+	closed?: Closed;
 }
 
 const generateUUIDv4Fallback = (): string => {
@@ -121,11 +122,13 @@ export class TransportationError extends Error {
 	}
 }
 
-export class Closed {
+export class Closed extends Error {
 	reason: string;
 	cause?: Error;
 
 	constructor(reason: string, cause?: Error) {
+		super(t("errors.rpc.connectionClosed"));
+		this.name = "Closed";
 		this.reason = reason;
 		this.cause = cause;
 	}
@@ -203,6 +206,9 @@ export async function createStateController<M, T, E>(
 		isDisposed = true;
 		state.logger.info("Disposing transportation:", reason);
 
+		const closed = new Closed(reason);
+		state.closed = closed;
+		state.out.queue.length = 0;
 		state.out.notifier.notify();
 		state.inc.forEach((val) => {
 			val.notifier.notify();
@@ -225,6 +231,7 @@ async function sendStream<M, T, E>(state: State<M, T, E>): Promise<void> {
 	try {
 		while (true) {
 			await out.notifier.wait();
+			if (state.closed) throw state.closed;
 			while (out.queue.length > 0) {
 				const msg = out.queue.shift();
 				if (msg) {
@@ -248,6 +255,8 @@ export async function* internalCall<M, T, E>(
 	signal?: AbortSignal,
 ): AsyncGenerator<Message<M, T, E>> {
 	const { inc, out, logger } = state;
+	signal?.throwIfAborted();
+	if (state.closed) throw state.closed;
 	let id: RpcId | undefined;
 	let isEnded = false;
 
@@ -281,7 +290,9 @@ export async function* internalCall<M, T, E>(
 		sendMessage(firstMessageResult.value);
 
 		while (true) {
+			if (state.closed) throw state.closed;
 			const winner = await Promise.race([generator.next(), notifier.wait()]);
+			if (state.closed) throw state.closed;
 
 			if (winner && typeof winner === "object" && "done" in winner) {
 				const sendResult = winner as IteratorResult<NoMetaMessage<M, T, E>>;
@@ -297,6 +308,7 @@ export async function* internalCall<M, T, E>(
 		}
 
 		while (true) {
+			if (state.closed) throw state.closed;
 			while (queue.length > 0) {
 				const msg = queue.shift()!;
 				if (msg.type === "end") {
@@ -321,7 +333,7 @@ export async function* internalCall<M, T, E>(
 		}
 		throw error;
 	} finally {
-		if (!isEnded) {
+		if (!isEnded && !state.closed) {
 			logger.debug(
 				`[${id!}] Call cancelled by client, sending 'cancel' message.`,
 			);
