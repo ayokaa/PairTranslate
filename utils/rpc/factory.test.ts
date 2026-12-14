@@ -4,7 +4,7 @@ import type { Message, NoMetaMessage, Transportation } from "./core";
 mock.module("~/utils/i18n", () => ({ t: (key: string) => key }));
 const { Closed, createStateController } = await import("./core");
 const { createClient } = await import("./factory");
-const fixture = async (reply?: string) => {
+const fixture = async (reply?: string, progress?: string) => {
 	let receive: (message: Message<unknown, unknown, unknown>) => void = () => {};
 	let close: (reason: string) => void = () => {};
 	const started = Promise.withResolvers<void>();
@@ -21,6 +21,13 @@ const fixture = async (reply?: string) => {
 			sent.push(message);
 			if (message.type !== "start") return;
 			started.resolve();
+			if (progress)
+				receive({
+					id: message.id,
+					type: "progress",
+					payload: progress,
+					metadata: undefined,
+				});
 			if (reply)
 				receive({
 					id: message.id,
@@ -68,4 +75,40 @@ test("cancelling while a new connection is opening cannot send the old request",
 	await expect(pending).rejects.toThrow("Synthetic cancellation");
 	expect(transport.sent).toHaveLength(0);
 	await transport.controller.dispose();
+});
+
+type StreamingServices = { lease: () => AsyncGenerator<string> };
+
+test("a paused subscription can abort and return without an unhandled rejection", async () => {
+	const transport = await fixture(undefined, "lease-id");
+	const client = createClient<StreamingServices>(transport.controller);
+	const lifetime = new AbortController();
+	const iterator = client.lease(lifetime.signal)[Symbol.asyncIterator]();
+	expect((await iterator.next()).value).toBe("lease-id");
+	lifetime.abort(new Error("Synthetic paused cancellation"));
+	await iterator.return?.();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(transport.controller.state.inc.size).toBe(0);
+	expect(
+		transport.sent.filter((message) => message.type === "cancel"),
+	).toHaveLength(1);
+	await transport.controller.dispose();
+});
+
+test("a paused subscription rejects cancellation or disconnection when resumed", async () => {
+	for (const disconnect of [false, true]) {
+		const transport = await fixture(undefined, "lease-id");
+		const client = createClient<StreamingServices>(transport.controller);
+		const lifetime = new AbortController();
+		const iterator = client.lease(lifetime.signal)[Symbol.asyncIterator]();
+		expect((await iterator.next()).value).toBe("lease-id");
+		const reason = new Error("Synthetic paused cancellation");
+		if (disconnect) transport.close();
+		else lifetime.abort(reason);
+		if (disconnect)
+			await expect(iterator.next()).rejects.toBeInstanceOf(Closed);
+		else await expect(iterator.next()).rejects.toBe(reason);
+		expect(transport.controller.state.inc.size).toBe(0);
+		await transport.controller.dispose();
+	}
 });

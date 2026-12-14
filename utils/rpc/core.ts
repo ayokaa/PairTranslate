@@ -255,8 +255,11 @@ export async function* internalCall<M, T, E>(
 	signal?: AbortSignal,
 ): AsyncGenerator<Message<M, T, E>> {
 	const { inc, out, logger } = state;
-	signal?.throwIfAborted();
-	if (state.closed) throw state.closed;
+	const checkState = () => {
+		signal?.throwIfAborted();
+		if (state.closed) throw state.closed;
+	};
+	checkState();
 	let id: RpcId | undefined;
 	let isEnded = false;
 
@@ -278,6 +281,7 @@ export async function* internalCall<M, T, E>(
 
 	try {
 		const firstMessageResult = await generator.next();
+		checkState();
 		if (firstMessageResult.done) {
 			return;
 		}
@@ -290,9 +294,9 @@ export async function* internalCall<M, T, E>(
 		sendMessage(firstMessageResult.value);
 
 		while (true) {
-			if (state.closed) throw state.closed;
+			checkState();
 			const winner = await Promise.race([generator.next(), notifier.wait()]);
-			if (state.closed) throw state.closed;
+			checkState();
 
 			if (winner && typeof winner === "object" && "done" in winner) {
 				const sendResult = winner as IteratorResult<NoMetaMessage<M, T, E>>;
@@ -302,14 +306,16 @@ export async function* internalCall<M, T, E>(
 				sendMessage(sendResult.value);
 			} else {
 				while (queue.length > 0) {
+					checkState();
 					yield queue.shift()!;
 				}
 			}
 		}
 
 		while (true) {
-			if (state.closed) throw state.closed;
+			checkState();
 			while (queue.length > 0) {
+				checkState();
 				const msg = queue.shift()!;
 				if (msg.type === "end") {
 					isEnded = true;
@@ -319,6 +325,7 @@ export async function* internalCall<M, T, E>(
 					return;
 				}
 			}
+			checkState();
 			await notifier.wait();
 		}
 	} catch (error) {
@@ -333,7 +340,7 @@ export async function* internalCall<M, T, E>(
 		}
 		throw error;
 	} finally {
-		if (!isEnded && !state.closed) {
+		if (id !== undefined && !isEnded && !state.closed) {
 			logger.debug(
 				`[${id!}] Call cancelled by client, sending 'cancel' message.`,
 			);
