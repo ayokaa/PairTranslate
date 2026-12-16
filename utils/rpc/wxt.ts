@@ -2,6 +2,7 @@
 // Using wxt/browser allows for cross-browser compatibility (Chrome, Firefox, etc.)
 import { browser } from "wxt/browser";
 import type { Browser } from "#imports";
+import { untilAlive } from "~/utils/alive";
 import {
 	isExtensionContextInvalidatedError,
 	isRetryableTransportError,
@@ -238,6 +239,7 @@ export interface WxtRpcClientOptions {
 	maxRetries?: number;
 	baseDelayMs?: number;
 	maxDelayMs?: number;
+	waitForAlive?: (signal?: AbortSignal) => Promise<void>;
 	sendMessage?: (message: unknown) => Promise<unknown>;
 	connect?: (name: string) => Browser.runtime.Port;
 	random?: () => number;
@@ -259,6 +261,7 @@ export function createWxtRpcClient<T extends RpcService>(
 	const maxRetries = Math.max(0, options?.maxRetries ?? RPC_RETRY_MAX_ATTEMPTS);
 	const baseDelayMs = options?.baseDelayMs ?? RPC_RETRY_BASE_DELAY_MS;
 	const maxDelayMs = options?.maxDelayMs ?? RPC_RETRY_MAX_DELAY_MS;
+	const waitForAlive = options?.waitForAlive ?? untilAlive;
 	const sendMessage =
 		options?.sendMessage ??
 		((message: unknown) => browser.runtime.sendMessage(message));
@@ -370,6 +373,17 @@ export function createWxtRpcClient<T extends RpcService>(
 					random,
 				);
 				await waitWithSignal(delay, signal);
+				try {
+					await waitForAlive(signal);
+				} catch (aliveError) {
+					if (
+						signal?.aborted ||
+						isAbortError(aliveError) ||
+						isExtensionContextInvalidatedError(aliveError)
+					) {
+						throw aliveError;
+					}
+				}
 			}
 		}
 		throw normalizeTransportError(

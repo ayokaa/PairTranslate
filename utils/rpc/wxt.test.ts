@@ -146,6 +146,7 @@ test("unary retries transient SW disconnects, downgrades cleanCache on replay, a
 		baseDelayMs: 5,
 		maxDelayMs: 10,
 		random: () => 0.5,
+		waitForAlive: async () => {},
 		sendMessage: async (raw) => {
 			const msg = raw as {
 				__ptRpc: string;
@@ -304,4 +305,31 @@ test("subscribeWithReconnect automatically re-subscribes after Closed and stops 
 	await task;
 	expect(opens).toBe(2);
 	expect(received).toEqual(["before-restart", "after-restart"]);
+});
+
+test("unary waits for background liveness before replaying after a disconnect", async () => {
+	const events: string[] = [];
+	const client = createWxtRpcClient<DemoService>("alive-channel", {
+		maxRetries: 2,
+		baseDelayMs: 5,
+		maxDelayMs: 10,
+		random: () => 0.5,
+		waitForAlive: async () => {
+			events.push("alive");
+		},
+		sendMessage: async (raw) => {
+			const msg = raw as { __ptRpc?: string; method?: string };
+			if (msg.__ptRpc !== "call" || msg.method !== "unary") return undefined;
+			events.push("send");
+			if (events.filter((entry) => entry === "send").length === 1) {
+				throw new Error(
+					"The message port closed before a response was received.",
+				);
+			}
+			return { ok: true, payload: { output: ["ok"] } };
+		},
+	});
+	const res = await client.unary({}, {}, ["hello"]);
+	expect(res).toEqual({ output: ["ok"] });
+	expect(events).toEqual(["send", "alive", "send"]);
 });

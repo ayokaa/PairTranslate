@@ -7,6 +7,7 @@ import {
 	untrack,
 } from "solid-js";
 import { createStore } from "solid-js/store";
+import { untilAlive } from "~/utils/alive";
 import {
 	convertGenericError,
 	createTranslateError,
@@ -743,6 +744,15 @@ export function createTranslation<T>(
 							RPC_RETRY_MAX_DELAY_MS,
 						);
 						await waitWithSignal(delay, abortController.signal);
+						try {
+							await untilAlive(abortController.signal);
+						} catch (aliveError) {
+							if (abortController.signal.aborted) return;
+							if (isExtensionContextInvalidatedError(aliveError)) {
+								setErrorVal(convertGenericError(aliveError));
+								return;
+							}
+						}
 						continue;
 					}
 					setErrorVal(convertGenericError(e));
