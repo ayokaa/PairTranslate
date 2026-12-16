@@ -175,4 +175,24 @@ describe("alignSegments", () => {
 		expect(aligned.values).toEqual([undefined, undefined]);
 		expect(aligned.missing).toEqual([0, 1]);
 	});
+
+	test("handles long markdown horizontal rules without catastrophic backtracking", () => {
+		const delimiter = /^==== \d+[ \t]*$/gm;
+		const longRule = `  ${"-".repeat(200)}`;
+		const longStars = `* `.repeat(100);
+		const output = [
+			"==== 0",
+			`前文\n${longRule}\n后文`,
+			"==== 1",
+			`${longStars}\n第二段`,
+		].join("\n");
+		const startedAt = performance.now();
+		const segments = splitWithDelimiterDetailed(output, delimiter);
+		const elapsedMs = performance.now() - startedAt;
+		expect(elapsedMs).toBeLessThan(50);
+		expect(segments).toEqual([
+			{ text: `前文\n${longRule}\n后文`, index: 0 },
+			{ text: `${longStars}\n第二段`, index: 1 },
+		]);
+	});
 });

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix catastrophic regex backtracking (`MALFORMED_DIVIDER_LINE`) when parsing batch translation outputs containing long horizontal rules (such as `---...---`), preventing V8 service worker freezes during long-page translation.
 - Redesign extension RPC for MV3 service worker restarts: send unary calls over isolated `runtime.sendMessage` requests with explicit cancellation and automatic backoff retries (downgrading `cleanCache` on replay), isolate streaming/subscription calls onto short-lived per-call ports without SW `setInterval` keep-alives, and register background RPC listeners synchronously at startup.
 - Classify RPC transport disconnects and timeouts as retryable network errors instead of API errors, keep error retries cache-first without deleting existing IndexedDB entries, add request/stream-idle timeouts for LLM and traditional translation services, auto-reconnect `queueStatus` subscriptions and `cacheSnapshot` leases, prevent transient disconnects from permanently blacklisting page context, fix async cleanup cancellation in `createTranslation`, and skip redundant settings writes during SW startup.
 - Handle paused RPC cancellation without unhandled rejections, and stop cancelled or disconnected iterators when they resume.
