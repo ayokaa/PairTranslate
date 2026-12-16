@@ -34,6 +34,8 @@ type WxtUnaryCallMessage = {
 	id: RpcId;
 	method: string;
 	payload: unknown[];
+	/** Identifies the caller's lifetime port so teardown can abort the call. */
+	callerId?: string;
 };
 
 type WxtUnaryCancelMessage = {
@@ -46,6 +48,30 @@ type WxtUnaryResponse =
 	| { ok: true; payload: unknown }
 	| { ok: false; error: unknown };
 
+type WxtUnaryCallEntry = {
+	controller: AbortController;
+	response: Promise<WxtUnaryResponse>;
+	callerId?: string;
+	settledAt?: number;
+};
+
+const UNARY_CALLER_PORT_PREFIX = "#unary-caller:";
+const UNARY_RESULT_RETENTION_MS = 60_000;
+const MAX_RETAINED_UNARY_REQUESTS = 256;
+
+const unaryCallerPortName = (connectionName: string, callerId: string) =>
+	`${connectionName}${UNARY_CALLER_PORT_PREFIX}${callerId}`;
+
+const parseUnaryCallerId = (
+	connectionName: string,
+	portName: string,
+): string | undefined => {
+	const prefix = `${connectionName}${UNARY_CALLER_PORT_PREFIX}`;
+	if (!portName.startsWith(prefix)) return undefined;
+	const callerId = portName.slice(prefix.length);
+	return callerId.length > 0 && callerId.length <= 128 ? callerId : undefined;
+};
+
 const isWxtUnaryCallMessage = (
 	msg: unknown,
 	channel: string,
@@ -56,7 +82,9 @@ const isWxtUnaryCallMessage = (
 	(msg as { channel?: unknown }).channel === channel &&
 	typeof (msg as { id?: unknown }).id === "string" &&
 	typeof (msg as { method?: unknown }).method === "string" &&
-	Array.isArray((msg as { payload?: unknown }).payload);
+	Array.isArray((msg as { payload?: unknown }).payload) &&
+	(typeof (msg as { callerId?: unknown }).callerId === "undefined" ||
+		typeof (msg as { callerId?: unknown }).callerId === "string");
 
 const isWxtUnaryCancelMessage = (
 	msg: unknown,
@@ -254,15 +282,59 @@ export function createWxtRpcClient<T extends RpcService>(
 		options?.connect ?? ((name: string) => browser.runtime.connect({ name }));
 	const random = options?.random ?? Math.random;
 
+	// Unary calls use one-shot sendMessage requests for retryability. A
+	// lightweight port tracks the calling context's lifetime so the background
+	// can abort in-flight unary work when that tab/frame/page goes away, even
+	// though the caller can no longer send an explicit cancel message.
+	let callerPort: Browser.runtime.Port | undefined;
+	let callerPortId: string | undefined;
+	let activeUnaryCalls = 0;
+
+	const closeCallerPort = () => {
+		const port = callerPort;
+		callerPort = undefined;
+		callerPortId = undefined;
+		if (!port) return;
+		try {
+			port.disconnect();
+		} catch {
+			// Port may already be disconnected after a worker restart.
+		}
+	};
+
+	const ensureCallerPort = (): string => {
+		if (callerPort && callerPortId) return callerPortId;
+		const callerId = generateId();
+		let port: Browser.runtime.Port;
+		try {
+			port = connectPort(unaryCallerPortName(connectionName, callerId));
+		} catch (error) {
+			throw normalizeTransportError(error);
+		}
+		const onDisconnect = () => {
+			void browser.runtime.lastError;
+			port.onDisconnect.removeListener(onDisconnect);
+			if (callerPort === port) {
+				callerPort = undefined;
+				callerPortId = undefined;
+			}
+		};
+		port.onDisconnect.addListener(onDisconnect);
+		callerPort = port;
+		callerPortId = callerId;
+		return callerId;
+	};
+
 	const sendUnaryOnce = async (
 		method: string,
 		payload: unknown[],
+		id: RpcId,
+		callerId: string,
 		signal?: AbortSignal,
 	): Promise<unknown> => {
 		if (signal?.aborted) {
 			throw signal.reason ?? new DOMException("Aborted", "AbortError");
 		}
-		const id = generateId();
 		let settled = false;
 		const cancelRemote = () => {
 			const cancelMsg: WxtUnaryCancelMessage = {
@@ -279,6 +351,7 @@ export function createWxtRpcClient<T extends RpcService>(
 			id,
 			method,
 			payload,
+			callerId,
 		};
 
 		return new Promise<unknown>((resolve, reject) => {
@@ -330,53 +403,70 @@ export function createWxtRpcClient<T extends RpcService>(
 		payload: unknown[],
 		signal?: AbortSignal,
 	): Promise<unknown> => {
+		// Keep one request id across retries so the background can deduplicate
+		// non-idempotent replays (e.g. reserveWebAdaptationCheck) and return
+		// the original result instead of executing the method twice.
+		const id = generateId();
 		let lastError: unknown;
-		for (let attempt = 0; attempt <= maxRetries; attempt++) {
-			if (signal?.aborted) {
-				throw signal.reason ?? new DOMException("Aborted", "AbortError");
-			}
-			const attemptPayload = payloadForRetry(method, payload, attempt);
-			try {
-				return await sendUnaryOnce(method, attemptPayload, signal);
-			} catch (error) {
-				if (error instanceof RpcApplicationError) {
-					throw error.error;
+		activeUnaryCalls++;
+		try {
+			for (let attempt = 0; attempt <= maxRetries; attempt++) {
+				if (signal?.aborted) {
+					throw signal.reason ?? new DOMException("Aborted", "AbortError");
 				}
-				lastError = error;
-				if (
-					signal?.aborted ||
-					isAbortError(error) ||
-					isExtensionContextInvalidatedError(error) ||
-					!isRetryableTransportError(error)
-				) {
-					throw error;
-				}
-				if (attempt >= maxRetries) {
-					throw normalizeTransportError(error);
-				}
-				const delay = computeBackoffDelay(
-					attempt,
-					baseDelayMs,
-					maxDelayMs,
-					random,
-				);
-				await waitWithSignal(delay, signal);
+				const attemptPayload = payloadForRetry(method, payload, attempt);
 				try {
-					await waitForAlive(signal);
-				} catch (aliveError) {
+					const callerId = ensureCallerPort();
+					return await sendUnaryOnce(
+						method,
+						attemptPayload,
+						id,
+						callerId,
+						signal,
+					);
+				} catch (error) {
+					if (error instanceof RpcApplicationError) {
+						throw error.error;
+					}
+					lastError = error;
 					if (
 						signal?.aborted ||
-						isAbortError(aliveError) ||
-						isExtensionContextInvalidatedError(aliveError)
+						isAbortError(error) ||
+						isExtensionContextInvalidatedError(error) ||
+						!isRetryableTransportError(error)
 					) {
-						throw aliveError;
+						throw error;
+					}
+					if (attempt >= maxRetries) {
+						throw normalizeTransportError(error);
+					}
+					const delay = computeBackoffDelay(
+						attempt,
+						baseDelayMs,
+						maxDelayMs,
+						random,
+					);
+					await waitWithSignal(delay, signal);
+					try {
+						await waitForAlive(signal);
+					} catch (aliveError) {
+						if (
+							signal?.aborted ||
+							isAbortError(aliveError) ||
+							isExtensionContextInvalidatedError(aliveError)
+						) {
+							throw aliveError;
+						}
 					}
 				}
 			}
+			throw normalizeTransportError(
+				lastError ?? new Closed("RPC connection closed"),
+			);
+		} finally {
+			activeUnaryCalls--;
+			if (activeUnaryCalls === 0) closeCallerPort();
 		}
-		throw normalizeTransportError(
-			lastError ?? new Closed("RPC connection closed"),
-		);
 	};
 
 	const invokeStream = async function* (
@@ -513,27 +603,43 @@ export function setupWxtServer<
 			? implementation
 			: () => Promise.resolve(implementation);
 
-	const activeUnaryRequests = new Map<RpcId, AbortController>();
+	const activeUnaryRequests = new Map<RpcId, WxtUnaryCallEntry>();
+	const disconnectedCallers = new Map<string, number>();
+	const abortedUnaryResponse = (): WxtUnaryResponse => ({
+		ok: false,
+		error: { name: "AbortError", message: "Aborted" },
+	});
+
+	// Retain settled unary responses briefly so a transport-level replay with
+	// the same request id returns the original result without re-executing the
+	// method. Active entries are never evicted; settled caches are bounded.
+	const pruneUnaryState = () => {
+		const now = Date.now();
+		for (const [id, entry] of activeUnaryRequests) {
+			if (
+				entry.settledAt !== undefined &&
+				now - entry.settledAt >= UNARY_RESULT_RETENTION_MS
+			) {
+				activeUnaryRequests.delete(id);
+			}
+		}
+		for (const [callerId, disconnectedAt] of disconnectedCallers) {
+			if (now - disconnectedAt >= UNARY_RESULT_RETENTION_MS) {
+				disconnectedCallers.delete(callerId);
+			}
+		}
+		for (const [id, entry] of activeUnaryRequests) {
+			if (activeUnaryRequests.size <= MAX_RETAINED_UNARY_REQUESTS) break;
+			if (entry.settledAt !== undefined) activeUnaryRequests.delete(id);
+		}
+		for (const callerId of disconnectedCallers.keys()) {
+			if (disconnectedCallers.size <= MAX_RETAINED_UNARY_REQUESTS) break;
+			disconnectedCallers.delete(callerId);
+		}
+	};
 
 	// 1. One-shot unary calls + explicit cancellation via runtime.onMessage
 	browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-		if (isWxtUnaryCancelMessage(message, connectionName)) {
-			const controller = activeUnaryRequests.get(message.id);
-			if (controller) {
-				logger.debug(`[${message.id}] Unary call cancelled by client.`);
-				controller.abort();
-				activeUnaryRequests.delete(message.id);
-			}
-			return;
-		}
-		if (!isWxtUnaryCallMessage(message, connectionName)) {
-			return;
-		}
-
-		const { id, method, payload } = message;
-		const controller = new AbortController();
-		activeUnaryRequests.set(id, controller);
-
 		const safeRespond = (response: WxtUnaryResponse) => {
 			try {
 				sendResponse(response);
@@ -542,23 +648,61 @@ export function setupWxtServer<
 			}
 		};
 
-		void (async () => {
+		if (isWxtUnaryCancelMessage(message, connectionName)) {
+			const entry = activeUnaryRequests.get(message.id);
+			if (entry) {
+				logger.debug(`[${message.id}] Unary call cancelled by client.`);
+				if (entry.settledAt !== undefined) {
+					activeUnaryRequests.delete(message.id);
+				} else {
+					entry.controller.abort();
+				}
+			}
+			return;
+		}
+		if (!isWxtUnaryCallMessage(message, connectionName)) {
+			return;
+		}
+
+		pruneUnaryState();
+		const { id, method, payload } = message;
+		const callerId =
+			typeof message.callerId === "string" && message.callerId.length > 0
+				? message.callerId
+				: undefined;
+
+		const existing = activeUnaryRequests.get(id);
+		if (existing) {
+			if (existing.settledAt === undefined && callerId) {
+				// A replay from a recreated caller port takes over ownership.
+				existing.callerId = callerId;
+			}
+			void existing.response.then(safeRespond);
+			return true;
+		}
+		if (callerId && disconnectedCallers.has(callerId)) {
+			safeRespond(abortedUnaryResponse());
+			return true;
+		}
+
+		const controller = new AbortController();
+		const entry: WxtUnaryCallEntry = {
+			controller,
+			callerId,
+			response: Promise.resolve(abortedUnaryResponse()),
+		};
+		const execution = (async (): Promise<WxtUnaryResponse> => {
 			try {
 				const impl = await resolveImpl();
 				if (controller.signal.aborted) {
-					safeRespond({
-						ok: false,
-						error: { name: "AbortError", message: "Aborted" },
-					});
-					return;
+					return abortedUnaryResponse();
 				}
 				const methodImpl = impl[method];
 				if (!methodImpl) {
-					safeRespond({
+					return {
 						ok: false,
 						error: { message: `Method '${method}' not found.` },
-					});
-					return;
+					};
 				}
 				// Pass undefined for metadata (matching port transport) so optional
 				// trailing parameters on RPC methods never receive a MessageSender.
@@ -567,30 +711,57 @@ export function setupWxtServer<
 					undefined,
 					controller.signal,
 				);
-				safeRespond({ ok: true, payload: result });
+				return { ok: true, payload: result };
 			} catch (error) {
 				if (controller.signal.aborted || isAbortError(error)) {
-					safeRespond({
-						ok: false,
-						error: { name: "AbortError", message: "Aborted" },
-					});
-					return;
+					return abortedUnaryResponse();
 				}
 				logger.error(
 					`[${id}] Error executing unary method '${method}':`,
 					error,
 				);
-				safeRespond({ ok: false, error: serializeRpcError(error) });
-			} finally {
-				activeUnaryRequests.delete(id);
+				return { ok: false, error: serializeRpcError(error) };
 			}
 		})();
+		entry.response = execution.then((response) => {
+			entry.settledAt = Date.now();
+			return response;
+		});
+		activeUnaryRequests.set(id, entry);
+		void entry.response.then(safeRespond);
 
 		return true;
 	});
 
 	// 2. Short-lived streaming/subscription calls via runtime.onConnect
 	browser.runtime.onConnect.addListener((port) => {
+		const callerPortPrefix = `${connectionName}${UNARY_CALLER_PORT_PREFIX}`;
+		if (port.name.startsWith(callerPortPrefix)) {
+			const callerId = parseUnaryCallerId(connectionName, port.name);
+			if (!callerId) {
+				try {
+					port.disconnect();
+				} catch {
+					// Ignore already closed port.
+				}
+				return;
+			}
+			pruneUnaryState();
+			const onCallerDisconnect = () => {
+				void browser.runtime.lastError;
+				port.onDisconnect.removeListener(onCallerDisconnect);
+				disconnectedCallers.set(callerId, Date.now());
+				pruneUnaryState();
+				for (const [id, entry] of activeUnaryRequests) {
+					if (entry.callerId !== callerId || entry.settledAt !== undefined)
+						continue;
+					logger.debug(`[${id}] Unary caller disconnected; aborting request.`);
+					entry.controller.abort();
+				}
+			};
+			port.onDisconnect.addListener(onCallerDisconnect);
+			return;
+		}
 		if (port.name !== connectionName) return;
 
 		logger.info(`New stream client connected to '${connectionName}' service.`);

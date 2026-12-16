@@ -423,3 +423,179 @@ test("setupWxtServer does not inject MessageSender into optional trailing unary 
 	expect(deleted).toBe(true);
 	expect(seenBaseline).toBeUndefined();
 });
+
+test("unary retries reuse the request id and return the original result without re-executing non-idempotent work", async () => {
+	messageListeners.length = 0;
+	connectListeners.length = 0;
+
+	type ReserveService = {
+		reserve: (key: string) => Promise<boolean>;
+	};
+	let executions = 0;
+	const reserved = new Set<string>();
+	setupWxtServer<ReserveService>(
+		{
+			reserve: async (key: string) => {
+				executions++;
+				if (reserved.has(key)) return false;
+				reserved.add(key);
+				return true;
+			},
+		},
+		"dedupe-channel",
+	);
+
+	const ids: string[] = [];
+	let deliveries = 0;
+	const client = createWxtRpcClient<ReserveService>("dedupe-channel", {
+		maxRetries: 2,
+		baseDelayMs: 1,
+		maxDelayMs: 2,
+		waitForAlive: async () => {},
+		sendMessage: async (raw) => {
+			const msg = raw as { __ptRpc?: string; id?: string };
+			if (msg.__ptRpc !== "call") return undefined;
+			ids.push(msg.id ?? "");
+			deliveries++;
+			if (deliveries === 1) {
+				// Deliver the call to the server but drop the reply channel,
+				// then fail with a retryable transport error.
+				for (const listener of messageListeners) listener(msg, {}, () => {});
+				throw new Error(
+					"The message port closed before a response was received.",
+				);
+			}
+			return new Promise((resolve) => {
+				for (const listener of messageListeners) {
+					const keptOpen = listener(msg, {}, resolve);
+					if (keptOpen) return;
+				}
+				resolve(undefined);
+			});
+		},
+	});
+
+	expect(await client.reserve("deadbeef")).toBe(true);
+	expect(executions).toBe(1);
+	expect(ids).toHaveLength(2);
+	expect(ids[1]).toBe(ids[0]);
+});
+
+test("unary replay joins an in-flight request instead of starting it twice", async () => {
+	messageListeners.length = 0;
+	connectListeners.length = 0;
+
+	type SlowReserveService = {
+		slowReserve: (key: string) => Promise<boolean>;
+	};
+	let executions = 0;
+	let release: ((value: boolean) => void) | undefined;
+	setupWxtServer<SlowReserveService>(
+		{
+			slowReserve: async () => {
+				executions++;
+				return new Promise<boolean>((resolve) => {
+					release = resolve;
+				});
+			},
+		},
+		"inflight-dedupe-channel",
+	);
+
+	const replayStarted = Promise.withResolvers<void>();
+	let deliveries = 0;
+	const client = createWxtRpcClient<SlowReserveService>(
+		"inflight-dedupe-channel",
+		{
+			maxRetries: 2,
+			baseDelayMs: 1,
+			maxDelayMs: 2,
+			waitForAlive: async () => {},
+			sendMessage: async (raw) => {
+				const msg = raw as { __ptRpc?: string };
+				if (msg.__ptRpc !== "call") return undefined;
+				deliveries++;
+				if (deliveries === 1) {
+					for (const listener of messageListeners) listener(msg, {}, () => {});
+					throw new Error(
+						"The message port closed before a response was received.",
+					);
+				}
+				replayStarted.resolve();
+				return new Promise((resolve) => {
+					for (const listener of messageListeners) {
+						const keptOpen = listener(msg, {}, resolve);
+						if (keptOpen) return;
+					}
+					resolve(undefined);
+				});
+			},
+		},
+	);
+
+	const pending = Promise.resolve(client.slowReserve("cafe1234"));
+	await replayStarted.promise;
+	expect(executions).toBe(1);
+	release?.(true);
+	expect(await pending).toBe(true);
+	expect(executions).toBe(1);
+});
+
+test("server aborts unary work when the caller lifetime port disconnects", async () => {
+	messageListeners.length = 0;
+	connectListeners.length = 0;
+
+	type SlowService = {
+		slow: () => Promise<string>;
+	};
+	const started = Promise.withResolvers<void>();
+	let serverAborted = false;
+	setupWxtServer<SlowService>(
+		{
+			slow: async (...args: unknown[]) => {
+				const signal = args.at(-1) as AbortSignal;
+				started.resolve();
+				return new Promise<string>((_resolve, reject) => {
+					signal.addEventListener("abort", () => {
+						serverAborted = true;
+						reject(new DOMException("Aborted", "AbortError"));
+					});
+				});
+			},
+		},
+		"caller-lifetime-channel",
+	);
+
+	let callerPair: ReturnType<typeof createPortPair> | undefined;
+	const client = createWxtRpcClient<SlowService>("caller-lifetime-channel", {
+		baseDelayMs: 1,
+		maxDelayMs: 2,
+		waitForAlive: async () => {},
+		sendMessage: async (raw) => {
+			const msg = raw as { __ptRpc?: string };
+			if (msg.__ptRpc !== "call") return undefined;
+			return new Promise((resolve) => {
+				for (const listener of messageListeners) {
+					const keptOpen = listener(msg, {}, resolve);
+					if (keptOpen) return;
+				}
+				resolve(undefined);
+			});
+		},
+		connect: (name) => {
+			const pair = createPortPair(name);
+			if (name.includes("#unary-caller:")) callerPair = pair;
+			for (const listener of connectListeners) listener(pair.serverPort);
+			return pair.clientPort;
+		},
+	});
+
+	const pending = Promise.resolve(client.slow());
+	await started.promise;
+	expect(callerPair).toBeDefined();
+	// Simulate the tab/frame being torn down: no explicit cancel message can
+	// be sent, only the lifetime port disconnect is observable.
+	callerPair?.clientPort.disconnect();
+	await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+	expect(serverAborted).toBe(true);
+});
