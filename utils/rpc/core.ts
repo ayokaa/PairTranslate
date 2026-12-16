@@ -122,12 +122,20 @@ export class TransportationError extends Error {
 	}
 }
 
+const safeConnectionClosedMessage = () => {
+	try {
+		return t("errors.rpc.connectionClosed");
+	} catch {
+		return "Connection closed. Please retry.";
+	}
+};
+
 export class Closed extends Error {
 	reason: string;
 	cause?: Error;
 
 	constructor(reason: string, cause?: Error) {
-		super(t("errors.rpc.connectionClosed"));
+		super(safeConnectionClosedMessage());
 		this.name = "Closed";
 		this.reason = reason;
 		this.cause = cause;
@@ -178,7 +186,11 @@ export async function createStateController<M, T, E>(
 						msg,
 					);
 				} else if (msg.type === "heartbeat") {
-					transportation.send({ type: "heartbeat", id: msg.id });
+					try {
+						transportation.send({ type: "heartbeat", id: msg.id });
+					} catch {
+						// Ignore send errors if the port disconnected concurrently.
+					}
 				} else if (msg.type !== "cancel") {
 					// A 'start' message with an unknown ID, or other unexpected types,
 					// should still be warned about. We also ignore late 'cancel' messages.

@@ -10,6 +10,8 @@ import { createStore } from "solid-js/store";
 import {
 	convertGenericError,
 	createTranslateError,
+	isExtensionContextInvalidatedError,
+	isRetryableTransportError,
 	isTranslationConfigurationError,
 	type TranslateError,
 	TranslateErrorType,
@@ -17,6 +19,13 @@ import {
 import { t } from "~/utils/i18n";
 import { areLanguagesSame } from "~/utils/language";
 import { createThinkingFilter } from "~/utils/llm/thinking-filter";
+import {
+	computeBackoffDelay,
+	RPC_RETRY_BASE_DELAY_MS,
+	RPC_RETRY_MAX_ATTEMPTS,
+	RPC_RETRY_MAX_DELAY_MS,
+	waitWithSignal,
+} from "~/utils/rpc/resilience";
 import {
 	type ModelSelectionSettings,
 	snapshotModelSelection,
@@ -273,7 +282,7 @@ export function createBatchTranslation(
 			dstLang: dstLang_,
 			cleanCache,
 			thinCache,
-			cacheSnapshot: options.cacheSnapshot?.(),
+			cacheSnapshot: untrack(() => options.cacheSnapshot?.()),
 		};
 		const cached = cleanCache ? undefined : options.takeCached?.();
 		const beforeTranslate = options.beforeTranslate;
@@ -368,7 +377,11 @@ export function createBatchTranslation(
 		})();
 	};
 
-	const translateSingle = (index: number, text_: string) => {
+	const translateSingle = (
+		index: number,
+		text_: string,
+		cleanCache = false,
+	) => {
 		const selection_ = model();
 		if (selection_ === undefined) {
 			batch(() => {
@@ -412,7 +425,7 @@ export function createBatchTranslation(
 						promptId,
 						srcLang: srcLang_,
 						dstLang: dstLang_,
-						cleanCache: true,
+						cleanCache,
 						thinCache,
 					},
 					[text_],
@@ -493,9 +506,14 @@ export function createBatchTranslation(
 		if (text_.length === 0) return;
 
 		if (index === undefined) {
-			translate(text_, true);
+			// Recovering from errors must stay cache-first so partial/existing
+			// IndexedDB entries are reused; explicit refresh of a succeeded batch
+			// forces re-translation with cleanCache=true.
+			const hasErrors = untrack(() => error.some(Boolean));
+			translate(text_, !hasErrors);
 		} else if (index >= 0 && index < text_.length) {
-			translateSingle(index, text_[index]);
+			const isErrored = untrack(() => error[index] !== undefined);
+			translateSingle(index, text_[index], !isErrored);
 		}
 	};
 
@@ -629,7 +647,15 @@ export function createTranslation<T>(
 			setIsSkipped(false);
 		});
 
+	let activeController: AbortController | undefined;
+	const cancelActive = () => {
+		activeController?.abort();
+		activeController = undefined;
+	};
+	onCleanup(cancelActive);
+
 	const translateStream = async (text_: string, cleanCache?: boolean) => {
+		cancelActive();
 		const selection_ = model();
 		if (selection_ === undefined) {
 			setErrorVal(noModelError());
@@ -639,10 +665,15 @@ export function createTranslation<T>(
 		const srcLang_ = srcLang() || "auto";
 		const dstLang_ = dstLang();
 
+		const abortController = new AbortController();
+		activeController = abortController;
+
 		if (await detectAndSkip(text_, srcLang_, dstLang_, promptId)) {
+			if (abortController.signal.aborted) return;
 			setSkippedVal();
 			return;
 		}
+		if (abortController.signal.aborted) return;
 
 		const endTracking = progressCtx?.beginRequest(
 			modelRequest.modelId,
@@ -650,61 +681,87 @@ export function createTranslation<T>(
 		);
 		setLoading();
 
-		const abortController = new AbortController();
-		const listener = window.rpc.stream(
-			ctx(),
-			{
-				...modelRequest,
-				promptId,
-				srcLang: srcLang_,
-				dstLang: dstLang_,
-				cleanCache,
-			},
-			text_,
-			abortController.signal,
-		);
-		onCleanup(() => abortController.abort());
-
 		try {
-			setLen(0);
-			setStreaming(true);
-			for await (const chunk of listener as AsyncGenerator<TranslationStreamChunk>) {
-				batch(() => {
-					setError(undefined);
-					if (!chunk) return;
-					if (chunk.skipped) {
-						setSkippedVal();
-						return;
-					}
-					if (chunk.reset) {
-						setResult(undefined);
-						setReasoning(undefined);
-						setLen(0);
-					}
-					const content = chunk.content;
-					const reasoning = chunk.reasoning;
+			for (let attempt = 0; attempt <= RPC_RETRY_MAX_ATTEMPTS; attempt++) {
+				if (abortController.signal.aborted) return;
+				const listener = window.rpc.stream(
+					ctx(),
+					{
+						...modelRequest,
+						promptId,
+						srcLang: srcLang_,
+						dstLang: dstLang_,
+						cleanCache: attempt === 0 ? cleanCache : false,
+					},
+					text_,
+					abortController.signal,
+				);
+				try {
+					setLen(0);
+					setStreaming(true);
+					for await (const chunk of listener as AsyncGenerator<TranslationStreamChunk>) {
+						if (abortController.signal.aborted) return;
+						batch(() => {
+							setError(undefined);
+							if (!chunk) return;
+							if (chunk.skipped) {
+								setSkippedVal();
+								return;
+							}
+							if (chunk.reset) {
+								setResult(undefined);
+								setReasoning(undefined);
+								setLen(0);
+							}
+							const content = chunk.content;
+							const reasoning = chunk.reasoning;
 
-					if (content) {
-						// @ts-ignore stream request must return string chunks
-						setResult((prev) => (prev || "") + content);
-						setLen((prev: number) => prev + content.length);
+							if (content) {
+								// @ts-ignore stream request must return string chunks
+								setResult((prev) => (prev || "") + content);
+								setLen((prev: number) => prev + content.length);
+							}
+							if (reasoning) {
+								setReasoning((prev) => (prev || "") + reasoning);
+								setLen((prev: number) => prev + reasoning.length);
+							}
+						});
 					}
-					if (reasoning) {
-						setReasoning((prev) => (prev || "") + reasoning);
-						setLen((prev: number) => prev + reasoning.length);
+					return;
+				} catch (e) {
+					if (abortController.signal.aborted) return;
+					if (
+						attempt < RPC_RETRY_MAX_ATTEMPTS &&
+						!isExtensionContextInvalidatedError(e) &&
+						isRetryableTransportError(e)
+					) {
+						setLoading();
+						setLen(0);
+						const delay = computeBackoffDelay(
+							attempt,
+							RPC_RETRY_BASE_DELAY_MS,
+							RPC_RETRY_MAX_DELAY_MS,
+						);
+						await waitWithSignal(delay, abortController.signal);
+						continue;
 					}
-				});
+					setErrorVal(convertGenericError(e));
+					return;
+				}
 			}
 		} catch (e) {
-			if (abortController.signal.aborted) return;
-			setErrorVal(convertGenericError(e));
+			if (!abortController.signal.aborted) {
+				setErrorVal(convertGenericError(e));
+			}
 		} finally {
+			if (activeController === abortController) activeController = undefined;
 			endTracking?.();
 			setStreaming(false);
 		}
 	};
 
 	const translateUnary = async (text_: string, cleanCache?: boolean) => {
+		cancelActive();
 		const selection_ = model();
 		if (selection_ === undefined) {
 			setErrorVal(noModelError());
@@ -714,10 +771,15 @@ export function createTranslation<T>(
 		const srcLang_ = srcLang() || "auto";
 		const dstLang_ = dstLang();
 
+		const abortController = new AbortController();
+		activeController = abortController;
+
 		if (await detectAndSkip(text_, srcLang_, dstLang_, promptId)) {
+			if (abortController.signal.aborted) return;
 			setSkippedVal();
 			return;
 		}
+		if (abortController.signal.aborted) return;
 
 		const endTracking = progressCtx?.beginRequest(
 			modelRequest.modelId,
@@ -725,7 +787,6 @@ export function createTranslation<T>(
 		);
 		setLoading();
 
-		const abortController = new AbortController();
 		window.rpc
 			.unary(
 				ctx(),
@@ -740,6 +801,7 @@ export function createTranslation<T>(
 				abortController.signal,
 			)
 			.then((resp) => {
+				if (abortController.signal.aborted) return;
 				const normalized = normalizeUnaryResponse<T>(resp);
 				const responseSkipped = Array.isArray(normalized.skipped)
 					? normalized.skipped[0] === true
@@ -760,9 +822,10 @@ export function createTranslation<T>(
 				if (abortController.signal.aborted) return;
 				setErrorVal(convertGenericError(e));
 			})
-			.finally(() => endTracking?.());
-
-		onCleanup(() => abortController.abort());
+			.finally(() => {
+				if (activeController === abortController) activeController = undefined;
+				endTracking?.();
+			});
 	};
 
 	const doTranslate = (text_: string, cleanCache?: boolean) =>
@@ -775,21 +838,23 @@ export function createTranslation<T>(
 		if (!text_) {
 			return;
 		}
-		onCleanup(() =>
+		onCleanup(() => {
+			cancelActive();
 			batch(() => {
 				setError(undefined);
 				setResult(undefined);
 				setReasoning(undefined);
 				setIsSkipped(false);
-			}),
-		);
+			});
+		});
 		doTranslate(text_);
 	});
 
 	const retry = () => {
 		const text_ = text();
 		if (text_.length === 0) return;
-		doTranslate(text_, true);
+		const hasError = untrack(() => error() !== undefined);
+		doTranslate(text_, !hasError);
 	};
 
 	function read(): T | undefined {

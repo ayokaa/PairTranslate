@@ -1,0 +1,307 @@
+import { expect, mock, test } from "bun:test";
+import type { Browser } from "#imports";
+import { TranslateErrorType } from "~/utils/errors";
+import { Closed } from "./core";
+import { subscribeWithReconnect } from "./resilience";
+
+mock.module("~/utils/i18n", () => ({ t: (key: string) => key }));
+
+type MessageListener = (
+	message: unknown,
+	sender: unknown,
+	sendResponse: (response?: unknown) => void,
+) => boolean | undefined;
+type ConnectListener = (port: Browser.runtime.Port) => void;
+
+const messageListeners: MessageListener[] = [];
+const connectListeners: ConnectListener[] = [];
+
+const createPortPair = (name: string) => {
+	const clientMsg = new Set<(msg: unknown) => void>();
+	const serverMsg = new Set<(msg: unknown) => void>();
+	const clientDisc = new Set<() => void>();
+	const serverDisc = new Set<() => void>();
+	let closed = false;
+	let clientDisconnected = false;
+	let serverDisconnected = false;
+
+	const disconnectBoth = () => {
+		if (closed) return;
+		closed = true;
+		if (!clientDisconnected) {
+			clientDisconnected = true;
+			for (const cb of [...clientDisc]) cb();
+		}
+		if (!serverDisconnected) {
+			serverDisconnected = true;
+			for (const cb of [...serverDisc]) cb();
+		}
+	};
+
+	const clientPort = {
+		name,
+		onMessage: {
+			addListener: (cb: (msg: unknown) => void) => clientMsg.add(cb),
+			removeListener: (cb: (msg: unknown) => void) => clientMsg.delete(cb),
+		},
+		onDisconnect: {
+			addListener: (cb: () => void) => clientDisc.add(cb),
+			removeListener: (cb: () => void) => clientDisc.delete(cb),
+		},
+		postMessage: (msg: unknown) => {
+			if (closed)
+				throw new Error("Attempting to use a disconnected port object");
+			queueMicrotask(() => {
+				if (closed) return;
+				for (const cb of [...serverMsg]) cb(msg);
+			});
+		},
+		disconnect: () => {
+			clientDisconnected = true;
+			disconnectBoth();
+		},
+	} as unknown as Browser.runtime.Port;
+
+	const serverPort = {
+		name,
+		onMessage: {
+			addListener: (cb: (msg: unknown) => void) => serverMsg.add(cb),
+			removeListener: (cb: (msg: unknown) => void) => serverMsg.delete(cb),
+		},
+		onDisconnect: {
+			addListener: (cb: () => void) => serverDisc.add(cb),
+			removeListener: (cb: () => void) => serverDisc.delete(cb),
+		},
+		postMessage: (msg: unknown) => {
+			if (closed)
+				throw new Error("Attempting to use a disconnected port object");
+			queueMicrotask(() => {
+				if (closed) return;
+				for (const cb of [...clientMsg]) cb(msg);
+			});
+		},
+		disconnect: () => {
+			serverDisconnected = true;
+			disconnectBoth();
+		},
+	} as unknown as Browser.runtime.Port;
+
+	return {
+		clientPort,
+		serverPort,
+		isClosed: () => closed,
+	};
+};
+
+mock.module("wxt/browser", () => ({
+	browser: {
+		runtime: {
+			lastError: undefined,
+			onMessage: {
+				addListener: (cb: MessageListener) => messageListeners.push(cb),
+			},
+			onConnect: {
+				addListener: (cb: ConnectListener) => connectListeners.push(cb),
+			},
+			sendMessage: async (msg: unknown) =>
+				new Promise((resolve) => {
+					for (const listener of messageListeners) {
+						let responded = false;
+						const keptOpen = listener(msg, {}, (reply) => {
+							responded = true;
+							resolve(reply);
+						});
+						if (keptOpen || responded) return;
+					}
+					resolve(undefined);
+				}),
+			connect: ({ name }: { name: string }) => {
+				const { clientPort, serverPort } = createPortPair(name);
+				for (const listener of connectListeners) listener(serverPort);
+				return clientPort;
+			},
+		},
+	},
+}));
+
+const { createWxtRpcClient, setupWxtServer } = await import("./wxt");
+
+type DemoService = {
+	unary: (
+		ctx: Record<string, unknown>,
+		options: { cleanCache?: boolean },
+		texts: string[],
+	) => Promise<{ output: string[] }>;
+	failApi: () => Promise<string>;
+	slow: () => Promise<string>;
+	stream: () => AsyncGenerator<string>;
+};
+
+test("unary retries transient SW disconnects, downgrades cleanCache on replay, and does not retry API errors", async () => {
+	const receivedOptions: Array<{ cleanCache?: boolean }> = [];
+	let attempts = 0;
+
+	const client = createWxtRpcClient<DemoService>("retry-channel", {
+		maxRetries: 2,
+		baseDelayMs: 5,
+		maxDelayMs: 10,
+		random: () => 0.5,
+		sendMessage: async (raw) => {
+			const msg = raw as {
+				__ptRpc: string;
+				method?: string;
+				payload?: unknown[];
+			};
+			if (msg.__ptRpc !== "call") return undefined;
+			if (msg.method === "unary") {
+				attempts++;
+				receivedOptions.push(
+					(msg.payload?.[1] as { cleanCache?: boolean }) ?? {},
+				);
+				if (attempts === 1) {
+					throw new Error(
+						"The message port closed before a response was received.",
+					);
+				}
+				return { ok: true, payload: { output: ["recovered"] } };
+			}
+			if (msg.method === "failApi") {
+				return {
+					ok: false,
+					error: {
+						type: TranslateErrorType.QUOTA_EXCEEDED,
+						message: "429 rate limited",
+					},
+				};
+			}
+			return { ok: false, error: new Error("Extension context invalidated.") };
+		},
+	});
+
+	const res = await client.unary({}, { cleanCache: true }, ["hello"]);
+	expect(res).toEqual({ output: ["recovered"] });
+	expect(attempts).toBe(2);
+	expect(receivedOptions).toEqual([
+		{ cleanCache: true },
+		{ cleanCache: false },
+	]);
+
+	// API errors must propagate immediately without retrying.
+	await expect(Promise.resolve(client.failApi())).rejects.toMatchObject({
+		type: TranslateErrorType.QUOTA_EXCEEDED,
+	});
+});
+
+test("unary AbortSignal cancels the in-flight server handler via explicit cancel message", async () => {
+	messageListeners.length = 0;
+	connectListeners.length = 0;
+
+	const started = Promise.withResolvers<void>();
+	let serverAborted = false;
+
+	setupWxtServer<DemoService>(
+		async () => ({
+			unary: async () => ({ output: [] }),
+			failApi: async () => "",
+			slow: async (...args: unknown[]) => {
+				const signal = args.at(-1) as AbortSignal;
+				started.resolve();
+				return new Promise<string>((_resolve, reject) => {
+					signal.addEventListener("abort", () => {
+						serverAborted = true;
+						reject(new DOMException("Aborted", "AbortError"));
+					});
+				});
+			},
+			stream: async function* () {
+				yield "ok";
+			},
+		}),
+		"cancel-channel",
+	);
+
+	const client = createWxtRpcClient<DemoService>("cancel-channel", {
+		baseDelayMs: 5,
+	});
+	const ac = new AbortController();
+	const call = Promise.resolve(client.slow(ac.signal));
+	await started.promise;
+	ac.abort(new DOMException("User cancelled", "AbortError"));
+	await expect(call).rejects.toThrow("User cancelled");
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	expect(serverAborted).toBe(true);
+});
+
+test("streaming calls use isolated short-lived ports, buffer during async init, and disconnect on close", async () => {
+	messageListeners.length = 0;
+	connectListeners.length = 0;
+
+	const initGate = Promise.withResolvers<void>();
+	const trackedPorts: Array<{ isClosed: () => boolean }> = [];
+
+	setupWxtServer<DemoService>(async () => {
+		await initGate.promise;
+		return {
+			unary: async () => ({ output: [] }),
+			failApi: async () => "",
+			slow: async () => "done",
+			stream: async function* () {
+				yield "chunk-1";
+				yield "chunk-2";
+			},
+		};
+	}, "stream-channel");
+
+	const client = createWxtRpcClient<DemoService>("stream-channel", {
+		baseDelayMs: 5,
+		connect: (name) => {
+			const pair = createPortPair(name);
+			trackedPorts.push(pair);
+			for (const listener of connectListeners) listener(pair.serverPort);
+			return pair.clientPort;
+		},
+	});
+
+	// Direct `.next()` + `.return()` (as used by Debug.tsx) must work even when
+	// connecting before async initialization finishes.
+	const iterator = client.stream();
+	const firstPromise = iterator.next();
+	initGate.resolve();
+	const first = await firstPromise;
+	expect(first).toEqual({ value: "chunk-1", done: false });
+	await iterator.return?.();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	expect(trackedPorts).toHaveLength(1);
+	expect(trackedPorts[0].isClosed()).toBe(true);
+});
+
+test("subscribeWithReconnect automatically re-subscribes after Closed and stops on abort", async () => {
+	const received: string[] = [];
+	let opens = 0;
+	const ac = new AbortController();
+
+	const task = subscribeWithReconnect(
+		() => {
+			opens++;
+			const currentOpen = opens;
+			return (async function* () {
+				if (currentOpen === 1) {
+					yield "before-restart";
+					throw new Closed("SW recycled");
+				}
+				yield "after-restart";
+				ac.abort();
+			})();
+		},
+		(value) => received.push(value),
+		{
+			signal: ac.signal,
+			baseDelayMs: 5,
+			maxDelayMs: 10,
+		},
+	);
+
+	await task;
+	expect(opens).toBe(2);
+	expect(received).toEqual(["before-restart", "after-restart"]);
+});

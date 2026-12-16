@@ -1,4 +1,9 @@
 import { createQueueHub } from "~/utils/async/queue-hub";
+import {
+	createTimeoutSignal,
+	REQUEST_TIMEOUT_TRADITIONAL_MS,
+	RequestTimeoutError,
+} from "~/utils/async/timeout";
 import { PROMPT_ID, STORAGE_KEYS } from "~/utils/constants";
 import {
 	convertFromLLMError,
@@ -581,6 +586,11 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		signal?: AbortSignal,
 	): Promise<{ result: string[]; tokens: number }> => {
 		const runOnce = async (texts: string[]) => {
+			const timeout = createTimeoutSignal(
+				signal,
+				REQUEST_TIMEOUT_TRADITIONAL_MS,
+				`${service.name} request`,
+			);
 			try {
 				const response = await runTraditionalService(
 					service.apiSpec,
@@ -589,15 +599,32 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						text: texts,
 						sourceLang: srcLang,
 						targetLang: dstLang,
-						signal,
+						signal: timeout.signal,
 					},
 				);
 				return response;
 			} catch (error) {
-				if (error instanceof Error && error.name === "AbortError") {
+				if (timeout.isTimedOut()) {
+					const err = new RequestTimeoutError(
+						REQUEST_TIMEOUT_TRADITIONAL_MS,
+						`${service.name} request`,
+					);
+					throw createTranslateError(
+						TranslateErrorType.NETWORK_ERROR,
+						err.message,
+						"TIMEOUT",
+						{ service: service.apiSpec },
+					);
+				}
+				if (
+					signal?.aborted ||
+					(error instanceof Error && error.name === "AbortError")
+				) {
 					throw error;
 				}
 				throw convertFromTranslationError(error);
+			} finally {
+				timeout.cleanup();
 			}
 		};
 

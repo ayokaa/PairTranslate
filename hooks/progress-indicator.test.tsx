@@ -196,3 +196,73 @@ test("switches progress queue status to fallback while primary is degraded and r
 		Object.assign(globalThis, { window: originalWindow });
 	}
 });
+
+test("re-subscribes queue status after a transient Closed disconnect", async () => {
+	const { Closed } = await import("~/utils/rpc/core");
+	const originalWindow = globalThis.window;
+	let opens = 0;
+	const queueStatus = mock((_modelId: string, signal?: AbortSignal) => {
+		opens++;
+		const attempt = opens;
+		return (async function* () {
+			if (attempt === 1) {
+				yield {
+					modelId: PRIMARY_ID,
+					queued: 2,
+					running: 1,
+					tokensAvailable: 800,
+					tokensPerMinute: 1000,
+					requestConcurrency: 1,
+				};
+				throw new Closed("SW recycled");
+			}
+			yield {
+				modelId: PRIMARY_ID,
+				queued: 0,
+				running: 1,
+				tokensAvailable: 950,
+				tokensPerMinute: 1000,
+				requestConcurrency: 1,
+			};
+			await new Promise<void>((resolve) => {
+				signal?.addEventListener("abort", () => resolve(), { once: true });
+			});
+		})();
+	});
+
+	Object.assign(globalThis, {
+		window: {
+			dispatchEvent: () => true,
+			rpc: { queueStatus },
+		},
+	});
+
+	let ctx!: ReturnType<typeof useProgressIndicator>;
+	const Capture = () => {
+		ctx = useProgressIndicator();
+		return null;
+	};
+	const host = document.createElement("div");
+	document.body.append(host);
+	const dispose = render(
+		() => (
+			<ProgressIndicatorProvider>
+				<Capture />
+			</ProgressIndicatorProvider>
+		),
+		host,
+	);
+
+	try {
+		const end = ctx.beginRequest(PRIMARY_ID);
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		expect(opens).toBeGreaterThanOrEqual(2);
+		expect(ctx.status()?.queued).toBe(0);
+		expect(ctx.status()?.tokensAvailable).toBe(950);
+		end();
+	} finally {
+		dispose();
+		host.remove();
+		Object.assign(globalThis, { window: originalWindow });
+	}
+});

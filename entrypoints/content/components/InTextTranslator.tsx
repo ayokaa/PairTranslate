@@ -10,6 +10,7 @@ import { nextTask } from "~/utils/next-task";
 import { getPageContext } from "~/utils/page-context";
 import { isDisplayOnlySection } from "~/utils/parser/math-section";
 import type { DOMSection } from "~/utils/parser/types";
+import { subscribeWithReconnect } from "~/utils/rpc/resilience";
 import { snapshotModelSelection } from "~/utils/settings/model-selection";
 import { resolveSelectionQueuePlan } from "~/utils/settings/services";
 import { reportTranslationLifecycle } from "~/utils/translation-lifecycle";
@@ -28,7 +29,7 @@ export default () => {
 	const rule = useWebsiteRule();
 	const [batches, setBatches] = createSignal<FullPageBatch[]>([]);
 	const pageContext = useInTextPageContext(() => batches().length > 0);
-	let cacheSnapshot: string | undefined;
+	const [cacheSnapshot, setCacheSnapshot] = createSignal<string | undefined>();
 	let removeSection: (section: DOMSection) => void = () => {};
 	createEffect(() => {
 		const registry = createNodeObserver();
@@ -48,25 +49,47 @@ export default () => {
 		const srcLang = rule.sourceLang || settings.translate.sourceLang || "auto";
 		const dstLang = rule.targetLang || settings.translate.targetLang;
 		const controller = new AbortController();
-		cacheSnapshot = undefined;
-		let snapshotIterator: AsyncIterator<string> | undefined;
+		setCacheSnapshot(undefined);
 		let snapshotReady: Promise<void> | undefined;
 		let leaseController: AbortController | undefined;
 		let scanning = true;
 		const protectCacheHits = () =>
 			(snapshotReady ??= (async () => {
+				if (typeof window.rpc?.cacheSnapshot !== "function") return;
 				const lease = new AbortController();
 				leaseController = lease;
 				const signal = AbortSignal.any([controller.signal, lease.signal]);
-				try {
-					snapshotIterator = window.rpc
-						.cacheSnapshot(signal)
-						[Symbol.asyncIterator]();
-					const first = await snapshotIterator.next();
-					if (!signal.aborted) cacheSnapshot = first.value;
-				} catch {
-					// A cache failure must still allow normal translation.
-				}
+				const firstLease = Promise.withResolvers<void>();
+				let resolvedFirst = false;
+				const markReady = () => {
+					if (resolvedFirst) return;
+					resolvedFirst = true;
+					firstLease.resolve();
+				};
+				// Keep the cache-eviction lease alive across MV3 SW restarts: if the
+				// port drops, invalidate the stale UUID immediately and re-acquire a
+				// fresh lease once the worker is back.
+				void subscribeWithReconnect(
+					(subSignal) => window.rpc.cacheSnapshot(subSignal),
+					(snapshotId) => {
+						if (!signal.aborted) {
+							setCacheSnapshot(snapshotId);
+						}
+						markReady();
+					},
+					{
+						signal,
+						onDisconnect: () => {
+							setCacheSnapshot(undefined);
+							markReady();
+						},
+						onFatalError: () => {
+							setCacheSnapshot(undefined);
+							markReady();
+						},
+					},
+				).finally(markReady);
+				await firstLease.promise;
 			})());
 		const probe =
 			request &&
@@ -83,7 +106,7 @@ export default () => {
 								dstLang,
 								promptId: PROMPT_ID.batchTranslate,
 								thinCache: true,
-								cacheSnapshot,
+								cacheSnapshot: cacheSnapshot(),
 							},
 							texts,
 							signal,
@@ -106,11 +129,9 @@ export default () => {
 		const releaseCache = () => {
 			if (scanning || !queue.isIdle || !snapshotReady) return;
 			leaseController?.abort();
-			void snapshotIterator?.return?.();
-			snapshotIterator = undefined;
 			leaseController = undefined;
 			snapshotReady = undefined;
-			cacheSnapshot = undefined;
+			setCacheSnapshot(undefined);
 		};
 		const watches = new Map<DOMSection, () => void>();
 		reportTranslationLifecycle(() => ({
@@ -128,28 +149,17 @@ export default () => {
 		) {
 			const primaryModelId = plan.primaryModelId;
 			const fallbackLimits = plan.fallbackLimits;
-			void (async () => {
-				const subscription = window.rpc.queueStatus(
-					primaryModelId,
-					controller.signal,
-				);
-				let fallback = false;
-				try {
-					for await (const status of subscription) {
-						if (controller.signal.aborted) break;
-						if (Boolean(status.fallbackDegraded) !== fallback) {
-							fallback = Boolean(status.fallbackDegraded);
-							queue.updateLimits(
-								fallback ? fallbackLimits : plan.primaryLimits,
-							);
-						}
+			let fallback = false;
+			void subscribeWithReconnect(
+				(signal) => window.rpc.queueStatus(primaryModelId, signal),
+				(status) => {
+					if (Boolean(status.fallbackDegraded) !== fallback) {
+						fallback = Boolean(status.fallbackDegraded);
+						queue.updateLimits(fallback ? fallbackLimits : plan.primaryLimits);
 					}
-				} catch {
-					/* The request transport owns reconnect and cancellation. */
-				} finally {
-					void subscription.return?.();
-				}
-			})();
+				},
+				{ signal: controller.signal },
+			);
 		}
 		void (async () => {
 			const listener = await getDomListener(
@@ -215,7 +225,7 @@ export default () => {
 		onCleanup(() => {
 			controller.abort();
 			leaseController?.abort();
-			void snapshotIterator?.return?.();
+			setCacheSnapshot(undefined);
 			for (const release of watches.values()) release();
 			watches.clear();
 			setBatches([]);
@@ -233,7 +243,7 @@ export default () => {
 			<For each={batches()}>
 				{(batch) => (
 					<BatchRender
-						cacheSnapshot={cacheSnapshot}
+						cacheSnapshot={cacheSnapshot()}
 						sections={batch.sections()}
 						pageContext={pageContext}
 						onSettled={batch.settled}

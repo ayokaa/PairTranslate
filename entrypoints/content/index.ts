@@ -39,6 +39,7 @@ export default defineContentScript({
 		let loading: Promise<ContentHandle | undefined> | undefined;
 		let shellLoading: Promise<ContentHandle | undefined> | undefined;
 		let port: ReturnType<typeof browser.runtime.connect> | undefined;
+		let portReconnectTimer: ReturnType<typeof setTimeout> | undefined;
 		let recoverFrames = false;
 		let selectionBeforeControls = false;
 		let translated = false;
@@ -235,6 +236,7 @@ export default defineContentScript({
 			return loading;
 		}
 		const stop = () => {
+			clearPortReconnect();
 			lifetime.abort();
 			lifetime = new AbortController();
 			generation++;
@@ -249,7 +251,14 @@ export default defineContentScript({
 			runtime?.dispose();
 			runtime = undefined;
 		};
+		const clearPortReconnect = () => {
+			if (portReconnectTimer !== undefined) {
+				clearTimeout(portReconnectTimer);
+				portReconnectTimer = undefined;
+			}
+		};
 		const connect = () => {
+			clearPortReconnect();
 			port?.disconnect();
 			const connection = browser.runtime.connect({
 				name: FRAME_TRANSLATION_PORT_NAME,
@@ -266,6 +275,18 @@ export default defineContentScript({
 				if (port === connection) {
 					port = undefined;
 					recoverFrames = isTopFrame && enabled;
+					if (isTopFrame && enabled && translated && !portReconnectTimer) {
+						portReconnectTimer = setTimeout(() => {
+							portReconnectTimer = undefined;
+							if (enabled && translated && !port) {
+								try {
+									connect();
+								} catch {
+									/* Extension context may be invalidated. */
+								}
+							}
+						}, 500);
+					}
 				}
 			});
 			if (isTopFrame) publish(translated);
@@ -443,6 +464,7 @@ export default defineContentScript({
 		};
 		window.addEventListener("pageshow", pageShow);
 		ctx.onInvalidated(() => {
+			clearPortReconnect();
 			document.removeEventListener("keydown", firstKey, true);
 			document.removeEventListener("selectstart", selectionStart);
 			document.removeEventListener("mouseup", firstSelection);

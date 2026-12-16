@@ -8,6 +8,7 @@ import {
 	useContext,
 } from "solid-js";
 import { TRANSLATION_ACTIVITY_EVENT } from "~/utils/constants";
+import { subscribeWithReconnect } from "~/utils/rpc/resilience";
 import { findServiceForModelRef } from "~/utils/settings/services";
 import type { TranslateQueueStatus } from "~/utils/types";
 import { useSettings } from "./settings";
@@ -187,62 +188,60 @@ export function ProgressIndicatorProvider(props: { children: JSX.Element }) {
 			}
 			const subController = new AbortController();
 			fallbackController = subController;
-			const subscription = window.rpc.queueStatus(
-				fallbackId,
-				subController.signal,
-			);
-			void (async () => {
-				try {
-					for await (const update of subscription) {
-						if (controller.signal.aborted || subController.signal.aborted) {
-							break;
-						}
-						fallbackStatus = update;
-						if (!primaryStatus?.fallbackDegraded && !isFallbackActive(update)) {
-							stopFallbackSub();
-							syncStatus();
-							break;
-						}
-						syncStatus();
-					}
-				} catch (error) {
-					if (!controller.signal.aborted && !subController.signal.aborted)
-						console.debug("Fallback queue status subscription stopped", error);
-				} finally {
-					void subscription.return?.();
-				}
-			})();
-		};
-
-		const subscription = window.rpc.queueStatus(targetId, controller.signal);
-		void (async () => {
-			try {
-				for await (const update of subscription) {
-					if (controller.signal.aborted) break;
-					if (!primaryId) {
-						setStatus(update);
-						continue;
-					}
-					primaryStatus = update;
-					if (update.fallbackDegraded && fallbackId) {
-						ensureFallbackSub();
-					} else if (fallbackController && !isFallbackActive(fallbackStatus)) {
+			const signal = AbortSignal.any([controller.signal, subController.signal]);
+			void subscribeWithReconnect(
+				(subSignal) => window.rpc.queueStatus(fallbackId, subSignal),
+				(update) => {
+					fallbackStatus = update;
+					if (!primaryStatus?.fallbackDegraded && !isFallbackActive(update)) {
 						stopFallbackSub();
+						syncStatus();
+						return;
 					}
 					syncStatus();
+				},
+				{
+					signal,
+					onFatalError: (error) => {
+						if (!signal.aborted) {
+							console.debug(
+								"Fallback queue status subscription stopped",
+								error,
+							);
+						}
+					},
+				},
+			);
+		};
+
+		void subscribeWithReconnect(
+			(subSignal) => window.rpc.queueStatus(targetId, subSignal),
+			(update) => {
+				if (!primaryId) {
+					setStatus(update);
+					return;
 				}
-			} catch (error) {
-				if (!controller.signal.aborted)
-					console.debug("Queue status subscription stopped", error);
-			} finally {
-				void subscription.return?.();
-			}
-		})();
+				primaryStatus = update;
+				if (update.fallbackDegraded && fallbackId) {
+					ensureFallbackSub();
+				} else if (fallbackController && !isFallbackActive(fallbackStatus)) {
+					stopFallbackSub();
+				}
+				syncStatus();
+			},
+			{
+				signal: controller.signal,
+				onFatalError: (error) => {
+					if (!controller.signal.aborted) {
+						console.debug("Queue status subscription stopped", error);
+					}
+				},
+			},
+		);
 
 		onCleanup(() => {
 			controller.abort();
 			stopFallbackSub();
-			void subscription.return?.();
 		});
 	});
 

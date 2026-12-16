@@ -320,3 +320,112 @@ test("primary degradation updates full-page concurrency in place without restart
 		await flush();
 	}
 });
+
+test("re-subscribes queueStatus and rebuilds cacheSnapshot lease after Closed disconnect", async () => {
+	const { Closed } = await import("~/utils/rpc/core");
+	const originalWindow = globalThis.window;
+	let queueOpens = 0;
+	let snapshotOpens = 0;
+	const seenSnapshots: Array<string | undefined> = [];
+
+	const queueStatus = mock((_modelId: string, signal?: AbortSignal) => {
+		queueOpens++;
+		const attempt = queueOpens;
+		return (async function* () {
+			if (attempt === 1) {
+				yield {
+					modelId: "model-1",
+					queued: 0,
+					running: 1,
+					tokensAvailable: 1000,
+					tokensPerMinute: 1000,
+					requestConcurrency: 1,
+				};
+				throw new Closed("SW recycled");
+			}
+			yield {
+				modelId: "model-1",
+				queued: 0,
+				running: 0,
+				tokensAvailable: 1000,
+				tokensPerMinute: 1000,
+				requestConcurrency: 1,
+				fallbackDegraded: true,
+			};
+			await new Promise<void>((resolve) => {
+				signal?.addEventListener("abort", () => resolve(), { once: true });
+			});
+		})();
+	});
+
+	const cacheSnapshot = mock((signal?: AbortSignal) => {
+		snapshotOpens++;
+		const attempt = snapshotOpens;
+		return (async function* () {
+			if (attempt === 1) {
+				yield "lease-1";
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				throw new Closed("SW recycled");
+			}
+			yield "lease-2";
+			await new Promise<void>((resolve) => {
+				signal?.addEventListener("abort", () => resolve(), { once: true });
+			});
+		})();
+	});
+
+	const cachedUnary = mock(
+		async (_ctx: unknown, options: { cacheSnapshot?: string }) => {
+			seenSnapshots.push(options.cacheSnapshot);
+			return null;
+		},
+	);
+
+	Object.assign(globalThis, {
+		window: {
+			document,
+			location: { hostname: "example.com" },
+			rpc: { cachedUnary, queueStatus, cacheSnapshot },
+		},
+	});
+
+	displayed = [];
+	publishedBatches = [];
+	domListenCount = 0;
+	setWebsiteRule(
+		reconcile({
+			inTextTranslateModel: {
+				modelId: "model-1",
+				fallback: { modelId: "fallback-model" },
+			},
+		}),
+	);
+
+	const paragraphs = ["One", "Two", "Three"].map((text) => {
+		const p = document.createElement("p");
+		const node = document.createTextNode(text);
+		p.append(node);
+		document.body.append(p);
+		return { p, section: [node, node] as DOMSection };
+	});
+	currentSections = paragraphs.map((item) => item.section);
+	const host = document.createElement("div");
+	document.body.append(host);
+	const dispose = render(() => <InTextTranslator />, host);
+
+	try {
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		expect(queueOpens).toBeGreaterThanOrEqual(2);
+		expect(snapshotOpens).toBeGreaterThanOrEqual(2);
+		// Reconnected queueStatus reported fallbackDegraded -> expanded to 3 batches
+		// without restarting DOM scanning.
+		expect(publishedBatches).toHaveLength(3);
+		expect(domListenCount).toBe(1);
+	} finally {
+		dispose();
+		host.remove();
+		for (const item of paragraphs) item.p.remove();
+		Object.assign(globalThis, { window: originalWindow });
+		await flush();
+	}
+});

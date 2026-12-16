@@ -41,7 +41,12 @@ const write = async (settings: SettingsSchema) => {
 export const initializeStoredSettings = () =>
 	serialize(async () => {
 		try {
-			await write(await read());
+			const { source, settings } = await load();
+			// Avoid rewriting unchanged settings on every MV3 SW restart; an
+			// unnecessary write broadcasts storage.onChanged to every open tab.
+			if (source === undefined || diffSettings(source, settings).length > 0) {
+				await write(settings);
+			}
 			await browser.storage.local.remove(STORAGE_KEYS.settingsMigrationError);
 		} catch (error) {
 			await browser.storage.local.set({

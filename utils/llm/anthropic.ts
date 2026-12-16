@@ -1,4 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
+import {
+	createTimeoutSignal,
+	REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+	REQUEST_TIMEOUT_LLM_UNARY_MS,
+	RequestTimeoutError,
+	withIdleTimeout,
+} from "../async/timeout";
 import { autoStripMarkdown } from "../json-autocomplete";
 import { getAnthropicThinkingConfig } from "./thinking";
 import type {
@@ -42,6 +49,14 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 	};
 
 	const handleError = (error: unknown): LLMError => {
+		if (error instanceof RequestTimeoutError) {
+			return new LLMError(
+				LLMErrorType.NETWORK_ERROR,
+				error.message,
+				"anthropic",
+				error,
+			);
+		}
 		if (error instanceof Anthropic.APIError) {
 			let type = LLMErrorType.API_ERROR;
 
@@ -89,6 +104,11 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 			S extends JSONSchema,
 			O extends S extends undefined ? string : object,
 		>(request: ChatRequest, schema?: S, signal?: AbortSignal) {
+			const timeout = createTimeoutSignal(
+				signal,
+				REQUEST_TIMEOUT_LLM_UNARY_MS,
+				"Anthropic request",
+			);
 			try {
 				const [systemMessage, messages] = convertMessages(request.messages);
 				const rawMaxTokens = request.maxTokens || 2 ** 16;
@@ -103,7 +123,7 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 				);
 
 				const requestOptions = {
-					...(signal !== undefined ? { signal } : {}),
+					signal: timeout.signal,
 					...(request.maxRetries !== undefined
 						? { maxRetries: request.maxRetries }
 						: {}),
@@ -152,10 +172,23 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 					providerResponse: response,
 				};
 			} catch (error) {
-				if (error instanceof Error && error.name === "AbortError") {
+				if (timeout.isTimedOut()) {
+					throw handleError(
+						new RequestTimeoutError(
+							REQUEST_TIMEOUT_LLM_UNARY_MS,
+							"Anthropic request",
+						),
+					);
+				}
+				if (
+					signal?.aborted ||
+					(error instanceof Error && error.name === "AbortError")
+				) {
 					throw error;
 				}
 				throw handleError(error);
+			} finally {
+				timeout.cleanup();
 			}
 		},
 
@@ -164,6 +197,21 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 			schema?: S,
 			signal?: AbortSignal,
 		): AsyncGenerator<StreamChunk, EndResponse> {
+			const streamController = new AbortController();
+			const onParentAbort = () =>
+				streamController.abort(
+					signal?.reason ?? new DOMException("Aborted", "AbortError"),
+				);
+			if (signal?.aborted) {
+				onParentAbort();
+			} else {
+				signal?.addEventListener("abort", onParentAbort, { once: true });
+			}
+			const openTimeout = createTimeoutSignal(
+				streamController.signal,
+				REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+				"Anthropic stream",
+			);
 			try {
 				const [systemMessage, messages] = convertMessages(request.messages);
 				const rawMaxTokens = request.maxTokens || 2 ** 16;
@@ -177,15 +225,12 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 					maxTokens,
 				);
 
-				const requestOptions =
-					signal !== undefined || request.maxRetries !== undefined
-						? {
-								...(signal !== undefined ? { signal } : {}),
-								...(request.maxRetries !== undefined
-									? { maxRetries: request.maxRetries }
-									: {}),
-							}
-						: undefined;
+				const requestOptions = {
+					signal: openTimeout.signal,
+					...(request.maxRetries !== undefined
+						? { maxRetries: request.maxRetries }
+						: {}),
+				};
 				const responseStream = await client.beta.messages.create(
 					{
 						model: request.model,
@@ -208,6 +253,7 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 					},
 					requestOptions,
 				);
+				openTimeout.cleanup();
 
 				const usage = {
 					promptTokens: 0,
@@ -216,7 +262,19 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 					cachedTokens: 0,
 				};
 
-				for await (const chunk of responseStream) {
+				const chunks = withIdleTimeout(
+					(async function* () {
+						for await (const chunk of responseStream) {
+							yield chunk;
+						}
+					})(),
+					REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+					(err) => streamController.abort(err),
+					signal,
+					"Anthropic stream",
+				);
+
+				for await (const chunk of chunks) {
 					switch (chunk.type) {
 						case "content_block_delta":
 							if (chunk.delta.type === "text_delta") {
@@ -244,10 +302,27 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 					usage,
 				};
 			} catch (error) {
-				if (error instanceof Error && error.name === "AbortError") {
+				if (openTimeout.isTimedOut()) {
+					throw handleError(
+						new RequestTimeoutError(
+							REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+							"Anthropic stream",
+						),
+					);
+				}
+				if (error instanceof RequestTimeoutError) {
+					throw handleError(error);
+				}
+				if (
+					signal?.aborted ||
+					(error instanceof Error && error.name === "AbortError")
+				) {
 					throw error;
 				}
 				throw handleError(error);
+			} finally {
+				openTimeout.cleanup();
+				signal?.removeEventListener("abort", onParentAbort);
 			}
 		},
 	};

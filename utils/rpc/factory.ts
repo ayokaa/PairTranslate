@@ -102,6 +102,23 @@ export function createClient<
 					})();
 
 					let promise: Promise<unknown> | null = null;
+					let streamIterator: AsyncGenerator<unknown, void, unknown> | null =
+						null;
+					const getStreamIterator = () => {
+						streamIterator ??= (async function* () {
+							for await (const msg of responseMessages) {
+								if (msg.type === "progress") {
+									yield msg.payload;
+								} else if (msg.type === "end") {
+									if ("error" in msg) {
+										throw msg.error;
+									}
+									return;
+								}
+							}
+						})();
+						return streamIterator;
+					};
 
 					return {
 						// biome-ignore lint/suspicious/noThenProperty: For unary calls
@@ -126,20 +143,16 @@ export function createClient<
 							}
 							return promise.then(resolve, reject);
 						},
-						[Symbol.asyncIterator]: async function* () {
-							for await (const msg of responseMessages) {
-								if (msg.type === "progress") {
-									yield msg.payload;
-								} else if (msg.type === "end") {
-									if ("error" in msg) {
-										throw msg.error;
-									}
-									return;
-								}
-							}
-						},
-						return: (val?: unknown) => responseMessages.return(val),
-						throw: (error: E) => responseMessages.throw(error),
+						[Symbol.asyncIterator]: () => getStreamIterator(),
+						next: () => getStreamIterator().next(),
+						return: (val?: unknown) =>
+							streamIterator
+								? streamIterator.return(val as undefined)
+								: responseMessages.return(val),
+						throw: (error: E) =>
+							streamIterator
+								? streamIterator.throw(error)
+								: responseMessages.throw(error),
 					};
 				};
 			},
@@ -147,6 +160,14 @@ export function createClient<
 	);
 
 	return proxy as Client<T>;
+}
+
+export interface CreateServerOptions {
+	/**
+	 * Optional heartbeat interval in milliseconds. Disabled by default (0)
+	 * because MV3 service workers must not rely on setInterval keep-alives.
+	 */
+	heartbeatIntervalMs?: number;
 }
 
 /**
@@ -161,6 +182,7 @@ export function createServer<
 	transport: Transportation<M, P, E>,
 	implementation: Server<T>,
 	logger: Logger,
+	options?: CreateServerOptions,
 ): void {
 	logger.info("Server starting...");
 	// Map to track ongoing requests and their cancellation controllers.
@@ -235,9 +257,17 @@ export function createServer<
 		}
 	};
 
-	const interval = setInterval(() => {
-		transport.send({ type: "heartbeat" } as NoMetaMessage<M, P, E>);
-	}, 20000);
+	const heartbeatMs = options?.heartbeatIntervalMs ?? 0;
+	const interval =
+		heartbeatMs > 0
+			? setInterval(() => {
+					try {
+						transport.send({ type: "heartbeat" } as NoMetaMessage<M, P, E>);
+					} catch {
+						// Port closed; onClose cleans up this interval.
+					}
+				}, heartbeatMs)
+			: undefined;
 
 	transport.onRecv((msg) => {
 		if (msg.type === "start") {
@@ -274,6 +304,6 @@ export function createServer<
 			controller.abort();
 		});
 		activeRequests.clear();
-		clearInterval(interval);
+		if (interval !== undefined) clearInterval(interval);
 	});
 }

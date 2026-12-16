@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import { PROMPT_ID } from "~/utils/constants";
+import { isRetryableTransportError } from "~/utils/errors";
 import { getPageContext } from "~/utils/page-context";
 import { createLogger } from "~/utils/rpc/logger";
 import type { ServicesSettings } from "~/utils/settings/def";
@@ -22,8 +23,14 @@ type CacheEntry = {
 	text: string;
 };
 
+type InflightEntry = {
+	controller: AbortController;
+	subscribers: number;
+	promise: Promise<string | undefined>;
+};
+
 const cache = new Map<string, CacheEntry>();
-const inflight = new Map<string, Promise<string | undefined>>();
+const inflight = new Map<string, InflightEntry>();
 const failed = new Set<string>();
 // Text captured from the document, kept for a request that has not been made
 // yet. The capture has to happen before this extension's own translation
@@ -94,7 +101,9 @@ export const ensurePageContext = async (options: {
 	srcLang: string;
 	dstLang: string;
 	url?: string;
+	signal?: AbortSignal;
 }): Promise<string | undefined> => {
+	if (options.signal?.aborted) return undefined;
 	const url = options.url ?? window.location.href;
 	const modelRequest = snapshotModelSelection(options.model);
 	const key = cacheKey(
@@ -107,11 +116,57 @@ export const ensurePageContext = async (options: {
 	const hit = cache.get(key);
 	if (hit) return hit.text;
 	if (failed.has(key)) return undefined;
+
+	const attachSignal = (entry: InflightEntry) => {
+		entry.subscribers += 1;
+		const signal = options.signal;
+		if (!signal) {
+			return entry.promise.finally(() => {
+				entry.subscribers = Math.max(0, entry.subscribers - 1);
+			});
+		}
+		return new Promise<string | undefined>((resolve) => {
+			let settled = false;
+			const release = () => {
+				if (settled) return;
+				settled = true;
+				signal.removeEventListener("abort", onAbort);
+				entry.subscribers = Math.max(0, entry.subscribers - 1);
+				if (entry.subscribers === 0 && inflight.get(key) === entry) {
+					inflight.delete(key);
+					entry.controller.abort();
+				}
+			};
+			const onAbort = () => {
+				release();
+				resolve(undefined);
+			};
+			if (signal.aborted) {
+				onAbort();
+				return;
+			}
+			signal.addEventListener("abort", onAbort, { once: true });
+			void entry.promise.then((value) => {
+				if (settled) return;
+				settled = true;
+				signal.removeEventListener("abort", onAbort);
+				entry.subscribers = Math.max(0, entry.subscribers - 1);
+				resolve(value);
+			});
+		});
+	};
+
 	const running = inflight.get(key);
-	if (running) return running;
+	if (running) return attachSignal(running);
 	if (!capturePageContent(key)) return undefined;
 
-	const task = (async () => {
+	const controller = new AbortController();
+	const entry: InflightEntry = {
+		controller,
+		subscribers: 0,
+		promise: Promise.resolve(undefined),
+	};
+	entry.promise = (async () => {
 		try {
 			const text = captured.get(key) ?? "";
 			if (!text) {
@@ -128,7 +183,9 @@ export const ensurePageContext = async (options: {
 					dstLang: options.dstLang,
 				},
 				text,
+				controller.signal,
 			);
+			if (controller.signal.aborted) return undefined;
 			const output = Array.isArray(resp.output)
 				? resp.output.join("\n")
 				: (resp.output ?? "");
@@ -141,16 +198,27 @@ export const ensurePageContext = async (options: {
 			setCacheVersion((v) => v + 1);
 			return trimmed;
 		} catch (error) {
-			logger.warn("Failed to generate page context:", error);
-			failed.add(key);
+			const aborted =
+				controller.signal.aborted ||
+				(error instanceof Error && error.name === "AbortError");
+			if (!aborted) {
+				logger.warn("Failed to generate page context:", error);
+				// Never permanently blacklist a page due to a transient SW/transport
+				// disconnect so subsequent batches can retry once the worker recovers.
+				if (!isRetryableTransportError(error)) {
+					failed.add(key);
+				}
+			}
 			return undefined;
 		} finally {
-			inflight.delete(key);
+			if (inflight.get(key) === entry) {
+				inflight.delete(key);
+			}
 		}
 	})();
 
-	inflight.set(key, task);
-	return task;
+	inflight.set(key, entry);
+	return attachSignal(entry);
 };
 
 export function usePageContext(options: {
@@ -168,15 +236,27 @@ export function usePageContext(options: {
 	generate?: () => boolean;
 }) {
 	const [url, setUrl] = createSignal("");
+	let sessionController = new AbortController();
 
 	createEffect(() => {
-		if (!options.active()) return;
+		if (!options.active()) {
+			sessionController.abort();
+			sessionController = new AbortController();
+			return;
+		}
+		const currentSession = sessionController;
 		setUrl(stripFragment(window.location.href));
 		const timer = window.setInterval(() => {
 			const current = stripFragment(window.location.href);
 			if (current !== url()) setUrl(current);
 		}, 2000);
-		onCleanup(() => window.clearInterval(timer));
+		onCleanup(() => {
+			window.clearInterval(timer);
+			currentSession.abort();
+			if (sessionController === currentSession) {
+				sessionController = new AbortController();
+			}
+		});
 	});
 
 	createEffect(() => {
@@ -200,6 +280,7 @@ export function usePageContext(options: {
 			srcLang,
 			dstLang,
 			url: currentUrl,
+			signal: sessionController.signal,
 		});
 	});
 
@@ -237,6 +318,7 @@ export function usePageContext(options: {
 			srcLang: options.srcLang(),
 			dstLang: options.dstLang(),
 			url: url() || stripFragment(window.location.href),
+			signal: sessionController.signal,
 		});
 	};
 
