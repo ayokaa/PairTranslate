@@ -227,7 +227,7 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 					},
 					contents,
 				});
-				openTimeout.cleanup();
+				openTimeout.disarm();
 
 				let usage = {
 					promptTokens: 0,

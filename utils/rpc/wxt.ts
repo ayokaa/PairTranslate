@@ -16,7 +16,6 @@ import {
 	type NoMetaMessage,
 	type RpcId,
 	type Transportation,
-	type TransportBuilder,
 } from "./core";
 import type { Client, RpcService, Server } from "./factory";
 import { createServer } from "./factory";
@@ -92,6 +91,10 @@ const isAbortError = (error: unknown): boolean =>
 	(typeof error === "object" &&
 		error !== null &&
 		(error as { name?: unknown }).name === "AbortError");
+
+class RpcApplicationError {
+	constructor(readonly error: unknown) {}
+}
 
 const normalizeTransportError = (error: unknown): unknown => {
 	if (isExtensionContextInvalidatedError(error) || isAbortError(error)) {
@@ -217,24 +220,6 @@ export function createWxtPortTransportation<M, P, E>(
 	};
 }
 
-/**
- * Creates a single-use TransportBuilder for a client-side port connection.
- * Each invocation opens an independent short-lived Port that closes on dispose.
- */
-export function createWxtClientTransportBuilder<M, E>(
-	connectionName: string,
-): TransportBuilder<M, unknown, E> {
-	return async () => {
-		let port: Browser.runtime.Port;
-		try {
-			port = browser.runtime.connect({ name: connectionName });
-		} catch (error) {
-			throw normalizeTransportError(error);
-		}
-		return createWxtPortTransportation<M, unknown, E>(port);
-	};
-}
-
 export interface WxtRpcClientOptions {
 	maxRetries?: number;
 	baseDelayMs?: number;
@@ -327,7 +312,7 @@ export function createWxtRpcClient<T extends RpcService>(
 					if (response.ok) {
 						resolve(response.payload);
 					} else {
-						reject(response.error);
+						reject(new RpcApplicationError(response.error));
 					}
 				},
 				(error) => {
@@ -354,6 +339,9 @@ export function createWxtRpcClient<T extends RpcService>(
 			try {
 				return await sendUnaryOnce(method, attemptPayload, signal);
 			} catch (error) {
+				if (error instanceof RpcApplicationError) {
+					throw error.error;
+				}
 				lastError = error;
 				if (
 					signal?.aborted ||
@@ -434,12 +422,15 @@ export function createWxtRpcClient<T extends RpcService>(
 					yield msg.payload;
 				} else if (msg.type === "end") {
 					if ("error" in msg) {
-						throw msg.error;
+						throw new RpcApplicationError(msg.error);
 					}
 					return;
 				}
 			}
 		} catch (error) {
+			if (error instanceof RpcApplicationError) {
+				throw error.error;
+			}
 			throw normalizeTransportError(error);
 		} finally {
 			await controller?.dispose();
@@ -525,7 +516,7 @@ export function setupWxtServer<
 	const activeUnaryRequests = new Map<RpcId, AbortController>();
 
 	// 1. One-shot unary calls + explicit cancellation via runtime.onMessage
-	browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+	browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 		if (isWxtUnaryCancelMessage(message, connectionName)) {
 			const controller = activeUnaryRequests.get(message.id);
 			if (controller) {
@@ -569,7 +560,13 @@ export function setupWxtServer<
 					});
 					return;
 				}
-				const result = await methodImpl(...payload, sender, controller.signal);
+				// Pass undefined for metadata (matching port transport) so optional
+				// trailing parameters on RPC methods never receive a MessageSender.
+				const result = await methodImpl(
+					...payload,
+					undefined,
+					controller.signal,
+				);
 				safeRespond({ ok: true, payload: result });
 			} catch (error) {
 				if (controller.signal.aborted || isAbortError(error)) {

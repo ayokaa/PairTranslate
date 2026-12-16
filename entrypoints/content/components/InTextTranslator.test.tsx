@@ -33,6 +33,14 @@ const [websiteRule, setWebsiteRule] = createStore<{
 let currentSections: DOMSection[] = [];
 let displayed: string[] = [];
 let publishedBatches: Array<Array<[DOMSection, string]>> = [];
+let settledCallbacks: Array<() => void> = [];
+const scanControl: { onActivity?: (active: boolean) => void } = {};
+const resetScanActivity = () => {
+	scanControl.onActivity = undefined;
+};
+const emitScanActivity = (active: boolean) => {
+	scanControl.onActivity?.(active);
+};
 let domListenCount = 0;
 
 mock.module("~/hooks/settings", () => ({
@@ -108,8 +116,12 @@ mock.module("~/utils/settings/services", () => ({
 	},
 }));
 mock.module("../parser", () => ({
-	getDomListener: async () => {
+	getDomListener: async (
+		_hostname: string,
+		options?: { onScanActivity?: (active: boolean) => void },
+	) => {
 		domListenCount += 1;
+		scanControl.onActivity = options?.onScanActivity;
 		return (async function* () {
 			for (const s of currentSections) {
 				yield s;
@@ -125,8 +137,10 @@ mock.module("../native-components/InTextTranslate", () => ({
 	BatchRender: (props: {
 		sections: Array<[DOMSection, string]>;
 		takeCached?: () => TranslationResponse<string[]> | undefined;
+		onSettled?: () => void;
 	}) => {
 		publishedBatches.push(props.sections);
+		if (props.onSettled) settledCallbacks.push(props.onSettled);
 		const cached = props.takeCached?.();
 		if (cached) displayed.push(...cached.output);
 		return null;
@@ -425,6 +439,81 @@ test("re-subscribes queueStatus and rebuilds cacheSnapshot lease after Closed di
 		dispose();
 		host.remove();
 		for (const item of paragraphs) item.p.remove();
+		Object.assign(globalThis, { window: originalWindow });
+		await flush();
+	}
+});
+
+test("stops queueStatus subscription once scanning completes and all batches settle", async () => {
+	const originalWindow = globalThis.window;
+	let queueStatusAborted = false;
+	let queueOpens = 0;
+	const queueStatus = mock((_modelId: string, signal?: AbortSignal) => {
+		queueOpens++;
+		signal?.addEventListener("abort", () => {
+			queueStatusAborted = true;
+		});
+		return (async function* () {
+			yield {
+				modelId: "model-1",
+				queued: 0,
+				running: 1,
+				tokensAvailable: 1000,
+				tokensPerMinute: 1000,
+				requestConcurrency: 1,
+			};
+			await new Promise<void>((resolve) => {
+				signal?.addEventListener("abort", () => resolve(), { once: true });
+			});
+		})();
+	});
+	const cachedUnary = mock(async () => null);
+	Object.assign(globalThis, {
+		window: {
+			document,
+			location: { hostname: "example.com" },
+			rpc: { cachedUnary, queueStatus },
+		},
+	});
+
+	displayed = [];
+	publishedBatches = [];
+	settledCallbacks = [];
+	resetScanActivity();
+	domListenCount = 0;
+	setWebsiteRule(
+		reconcile({
+			inTextTranslateModel: {
+				modelId: "model-1",
+				fallback: { modelId: "fallback-model" },
+			},
+		}),
+	);
+
+	const p = document.createElement("p");
+	const node = document.createTextNode("Idle test paragraph");
+	p.append(node);
+	document.body.append(p);
+	currentSections = [[node, node]];
+	const host = document.createElement("div");
+	document.body.append(host);
+	const dispose = render(() => <InTextTranslator />, host);
+
+	try {
+		await flush();
+		await flush();
+		expect(queueOpens).toBe(1);
+		expect(queueStatusAborted).toBe(false);
+		expect(settledCallbacks).toHaveLength(1);
+
+		emitScanActivity(false);
+		settledCallbacks[0]?.();
+		await flush();
+		expect(queueStatusAborted).toBe(true);
+	} finally {
+		dispose();
+		host.remove();
+		p.remove();
 		Object.assign(globalThis, { window: originalWindow });
 		await flush();
 	}

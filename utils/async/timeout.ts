@@ -22,6 +22,9 @@ export class RequestTimeoutError extends Error {
 export interface TimeoutSignalHandle {
 	signal: AbortSignal;
 	isTimedOut: () => boolean;
+	/** Stop the timeout timer while keeping parent abort forwarding active. */
+	disarm: () => void;
+	/** Stop the timeout timer and detach the parent abort listener. */
 	cleanup: () => void;
 }
 
@@ -51,26 +54,36 @@ export function createTimeoutSignal(
 		return {
 			signal: controller.signal,
 			isTimedOut: () => false,
+			disarm: () => {},
 			cleanup: () => {},
 		};
 	}
 
 	parentSignal?.addEventListener("abort", onParentAbort, { once: true });
 
-	const timer =
+	let timer =
 		timeoutMs > 0
 			? setTimeout(() => {
+					timer = undefined;
 					if (controller.signal.aborted) return;
 					timedOut = true;
 					controller.abort(new RequestTimeoutError(timeoutMs, label));
 				}, timeoutMs)
 			: undefined;
 
+	const disarm = () => {
+		if (timer !== undefined) {
+			clearTimeout(timer);
+			timer = undefined;
+		}
+	};
+
 	return {
 		signal: controller.signal,
 		isTimedOut: () => timedOut,
+		disarm,
 		cleanup: () => {
-			if (timer !== undefined) clearTimeout(timer);
+			disarm();
 			parentSignal?.removeEventListener("abort", onParentAbort);
 		},
 	};
@@ -79,7 +92,8 @@ export function createTimeoutSignal(
 /**
  * Wrap an async generator so waiting for the first chunk or any subsequent
  * chunk fails with `RequestTimeoutError` after `idleTimeoutMs`, aborting the
- * underlying request via `onTimeout`.
+ * underlying request via `onTimeout`, and immediately exits if `parentSignal`
+ * aborts while awaiting the next chunk.
  */
 export async function* withIdleTimeout<T, TReturn = void>(
 	source: AsyncGenerator<T, TReturn, unknown>,
@@ -93,23 +107,46 @@ export async function* withIdleTimeout<T, TReturn = void>(
 			if (parentSignal?.aborted) {
 				throw parentSignal.reason ?? new DOMException("Aborted", "AbortError");
 			}
-			let timer: ReturnType<typeof setTimeout> | undefined;
 			const nextPromise = source.next();
-			const result =
-				idleTimeoutMs > 0
-					? await Promise.race([
-							nextPromise,
-							new Promise<never>((_resolve, reject) => {
-								timer = setTimeout(() => {
-									const err = new RequestTimeoutError(idleTimeoutMs, label);
-									onTimeout(err);
-									reject(err);
-								}, idleTimeoutMs);
-							}),
-						]).finally(() => {
-							if (timer !== undefined) clearTimeout(timer);
-						})
-					: await nextPromise;
+			const result = await new Promise<IteratorResult<T, TReturn>>(
+				(resolve, reject) => {
+					let settled = false;
+					let timer: ReturnType<typeof setTimeout> | undefined;
+					const onParentAbort = () => {
+						finish(() =>
+							reject(
+								parentSignal?.reason ??
+									new DOMException("Aborted", "AbortError"),
+							),
+						);
+					};
+					const finish = (cb: () => void) => {
+						if (settled) return;
+						settled = true;
+						if (timer !== undefined) clearTimeout(timer);
+						parentSignal?.removeEventListener("abort", onParentAbort);
+						cb();
+					};
+					if (parentSignal?.aborted) {
+						onParentAbort();
+						return;
+					}
+					parentSignal?.addEventListener("abort", onParentAbort, {
+						once: true,
+					});
+					if (idleTimeoutMs > 0) {
+						timer = setTimeout(() => {
+							const err = new RequestTimeoutError(idleTimeoutMs, label);
+							onTimeout(err);
+							finish(() => reject(err));
+						}, idleTimeoutMs);
+					}
+					void nextPromise.then(
+						(value) => finish(() => resolve(value)),
+						(error) => finish(() => reject(error)),
+					);
+				},
+			);
 
 			if (result.done) {
 				return result.value;

@@ -256,7 +256,7 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 					},
 					requestOptions,
 				);
-				openTimeout.cleanup();
+				openTimeout.disarm();
 
 				// Providers differ on when usage shows up: OpenAI only sends it in a
 				// final usage-only chunk, while SiliconFlow attaches it to every

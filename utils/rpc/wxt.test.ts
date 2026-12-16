@@ -333,3 +333,93 @@ test("unary waits for background liveness before replaying after a disconnect", 
 	expect(res).toEqual({ output: ["ok"] });
 	expect(events).toEqual(["send", "alive", "send"]);
 });
+
+test("server application errors mentioning connection closed are neither retried nor rewritten as Closed", async () => {
+	const { isRetryableTransportError } = await import("~/utils/errors");
+	let unaryCalls = 0;
+	const upstreamError = {
+		type: TranslateErrorType.NETWORK_ERROR,
+		message: "upstream connection closed by proxy",
+	};
+	expect(isRetryableTransportError(upstreamError)).toBe(false);
+	expect(
+		isRetryableTransportError({
+			type: TranslateErrorType.NETWORK_ERROR,
+			message: "Connection closed",
+			code: "RPC_CLOSED",
+		}),
+	).toBe(true);
+
+	const client = createWxtRpcClient<DemoService>("app-error-channel", {
+		maxRetries: 2,
+		baseDelayMs: 5,
+		maxDelayMs: 10,
+		waitForAlive: async () => {},
+		sendMessage: async (raw) => {
+			const msg = raw as { __ptRpc?: string; method?: string };
+			if (msg.__ptRpc !== "call") return undefined;
+			unaryCalls++;
+			return { ok: false, error: upstreamError };
+		},
+	});
+
+	await expect(
+		Promise.resolve(client.unary({}, {}, ["hello"])),
+	).rejects.toEqual(upstreamError);
+	expect(unaryCalls).toBe(1);
+
+	messageListeners.length = 0;
+	connectListeners.length = 0;
+	setupWxtServer<DemoService>(
+		{
+			unary: async () => ({ output: [] }),
+			failApi: async () => "",
+			slow: async () => "",
+			stream: async function* () {
+				yield "partial";
+				throw upstreamError;
+			},
+		},
+		"stream-app-error-channel",
+	);
+	const streamClient = createWxtRpcClient<DemoService>(
+		"stream-app-error-channel",
+		{
+			connect: (name) => {
+				const pair = createPortPair(name);
+				for (const listener of connectListeners) listener(pair.serverPort);
+				return pair.clientPort;
+			},
+		},
+	);
+	const streamIter = streamClient.stream();
+	expect(await streamIter.next()).toEqual({ value: "partial", done: false });
+	await expect(streamIter.next()).rejects.toEqual(upstreamError);
+});
+
+test("setupWxtServer does not inject MessageSender into optional trailing unary parameters", async () => {
+	messageListeners.length = 0;
+	connectListeners.length = 0;
+
+	type OptionalParamService = {
+		deleteRule: (id: string, baseline?: { id: string }) => Promise<boolean>;
+	};
+	let seenBaseline: unknown = "sentinel";
+
+	setupWxtServer<OptionalParamService>(
+		{
+			deleteRule: async (_id: string, baseline?: { id: string }) => {
+				seenBaseline = baseline;
+				return baseline === undefined;
+			},
+		},
+		"optional-param-channel",
+	);
+
+	const client = createWxtRpcClient<OptionalParamService>(
+		"optional-param-channel",
+	);
+	const deleted = await client.deleteRule("rule-1");
+	expect(deleted).toBe(true);
+	expect(seenBaseline).toBeUndefined();
+});

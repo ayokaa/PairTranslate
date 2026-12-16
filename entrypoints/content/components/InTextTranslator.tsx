@@ -52,7 +52,9 @@ export default () => {
 		setCacheSnapshot(undefined);
 		let snapshotReady: Promise<void> | undefined;
 		let leaseController: AbortController | undefined;
-		let scanning = true;
+		let queueStatusController: AbortController | undefined;
+		let fallback = false;
+		let scanning = fullPage;
 		const protectCacheHits = () =>
 			(snapshotReady ??= (async () => {
 				if (typeof window.rpc?.cacheSnapshot !== "function") return;
@@ -124,14 +126,49 @@ export default () => {
 			(batch) =>
 				setBatches((current) => current.filter((item) => item !== batch)),
 			probe,
-			() => releaseCache(),
+			() => releaseIdleResources(),
 		);
-		const releaseCache = () => {
-			if (scanning || !queue.isIdle || !snapshotReady) return;
-			leaseController?.abort();
-			leaseController = undefined;
-			snapshotReady = undefined;
-			setCacheSnapshot(undefined);
+		const stopQueueStatus = () => {
+			queueStatusController?.abort();
+			queueStatusController = undefined;
+		};
+		const startQueueStatus = () => {
+			if (
+				queueStatusController ||
+				controller.signal.aborted ||
+				!plan.hasPrimary ||
+				!plan.primaryModelId ||
+				!plan.fallbackLimits ||
+				typeof window.rpc?.queueStatus !== "function"
+			) {
+				return;
+			}
+			const primaryModelId = plan.primaryModelId;
+			const fallbackLimits = plan.fallbackLimits;
+			const sub = new AbortController();
+			queueStatusController = sub;
+			const signal = AbortSignal.any([controller.signal, sub.signal]);
+			void subscribeWithReconnect(
+				(subSignal) => window.rpc.queueStatus(primaryModelId, subSignal),
+				(status) => {
+					if (signal.aborted) return;
+					if (Boolean(status.fallbackDegraded) !== fallback) {
+						fallback = Boolean(status.fallbackDegraded);
+						queue.updateLimits(fallback ? fallbackLimits : plan.primaryLimits);
+					}
+				},
+				{ signal },
+			);
+		};
+		const releaseIdleResources = () => {
+			if (scanning || !queue.isIdle) return;
+			if (snapshotReady) {
+				leaseController?.abort();
+				leaseController = undefined;
+				snapshotReady = undefined;
+				setCacheSnapshot(undefined);
+			}
+			stopQueueStatus();
 		};
 		const watches = new Map<DOMSection, () => void>();
 		reportTranslationLifecycle(() => ({
@@ -141,26 +178,6 @@ export default () => {
 			emptyBatches: batches().filter((batch) => batch.sections().length === 0)
 				.length,
 		}));
-		if (
-			plan.hasPrimary &&
-			plan.primaryModelId &&
-			plan.fallbackLimits &&
-			typeof window.rpc?.queueStatus === "function"
-		) {
-			const primaryModelId = plan.primaryModelId;
-			const fallbackLimits = plan.fallbackLimits;
-			let fallback = false;
-			void subscribeWithReconnect(
-				(signal) => window.rpc.queueStatus(primaryModelId, signal),
-				(status) => {
-					if (Boolean(status.fallbackDegraded) !== fallback) {
-						fallback = Boolean(status.fallbackDegraded);
-						queue.updateLimits(fallback ? fallbackLimits : plan.primaryLimits);
-					}
-				},
-				{ signal: controller.signal },
-			);
-		}
 		void (async () => {
 			const listener = await getDomListener(
 				window.location.hostname,
@@ -171,7 +188,7 @@ export default () => {
 					onScanActivity: fullPage
 						? (active) => {
 								scanning = active;
-								releaseCache();
+								if (!active) releaseIdleResources();
 							}
 						: undefined,
 				},
@@ -185,7 +202,10 @@ export default () => {
 				if (isDisplayOnlySection(section)) return;
 				const release = registry.observe(
 					section,
-					() => queue.add(section),
+					() => {
+						startQueueStatus();
+						queue.add(section);
+					},
 					() => {
 						watches.delete(section);
 						queue.remove(section);
@@ -225,6 +245,7 @@ export default () => {
 		onCleanup(() => {
 			controller.abort();
 			leaseController?.abort();
+			stopQueueStatus();
 			setCacheSnapshot(undefined);
 			for (const release of watches.values()) release();
 			watches.clear();

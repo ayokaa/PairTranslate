@@ -119,6 +119,11 @@ export const isExtensionContextInvalidatedError = (error: unknown): boolean => {
  */
 export const isRetryableTransportError = (error: unknown): boolean => {
 	if (!error || isExtensionContextInvalidatedError(error)) return false;
+	// Explicit TranslateErrors originate from application/upstream layers unless
+	// tagged with RPC_CLOSED; never match upstream messages like "connection closed".
+	if (isTranslateError(error)) {
+		return error.code === "RPC_CLOSED";
+	}
 	if (typeof error === "object") {
 		const obj = error as { name?: unknown; code?: unknown };
 		if (obj.name === "AbortError") return false;

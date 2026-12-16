@@ -79,3 +79,52 @@ test("withIdleTimeout preserves return value when chunks arrive on time and abor
 	await expect(stalled.next()).rejects.toBeInstanceOf(RequestTimeoutError);
 	expect(abortedOnTimeout).toBe(true);
 });
+
+test("createTimeoutSignal.disarm stops timer while keeping parent abort forwarding active", async () => {
+	const parent = new AbortController();
+	const handle = createTimeoutSignal(parent.signal, 15, "Stream open");
+	try {
+		handle.disarm();
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(handle.signal.aborted).toBe(false);
+		expect(handle.isTimedOut()).toBe(false);
+
+		const cancelReason = new DOMException("Cancelled mid-stream", "AbortError");
+		parent.abort(cancelReason);
+		expect(handle.signal.aborted).toBe(true);
+		expect(handle.isTimedOut()).toBe(false);
+		expect(handle.signal.reason).toBe(cancelReason);
+	} finally {
+		handle.cleanup();
+	}
+});
+
+test("withIdleTimeout aborts immediately when parentSignal aborts while waiting for next chunk", async () => {
+	async function* hungStream(): AsyncGenerator<string, void> {
+		yield "first";
+		await new Promise(() => {});
+	}
+
+	const parent = new AbortController();
+	let timedOut = false;
+	const wrapped = withIdleTimeout(
+		hungStream(),
+		5_000,
+		() => {
+			timedOut = true;
+		},
+		parent.signal,
+		"Hung stream",
+	);
+
+	expect((await wrapped.next()).value).toBe("first");
+	const startedAt = Date.now();
+	const nextStep = wrapped.next();
+	setTimeout(
+		() => parent.abort(new DOMException("User aborted", "AbortError")),
+		15,
+	);
+	await expect(nextStep).rejects.toThrow("User aborted");
+	expect(Date.now() - startedAt).toBeLessThan(500);
+	expect(timedOut).toBe(false);
+});

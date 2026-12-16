@@ -253,7 +253,7 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 					},
 					requestOptions,
 				);
-				openTimeout.cleanup();
+				openTimeout.disarm();
 
 				const usage = {
 					promptTokens: 0,

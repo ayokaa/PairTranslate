@@ -12,6 +12,5 @@ export const waitRpc = async (): Promise<void> => {
 declare global {
 	interface Window {
 		rpc: Client<AllServices>;
-		__ptRpcPending?: Promise<Client<AllServices>>;
 	}
 }

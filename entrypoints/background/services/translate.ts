@@ -2091,6 +2091,8 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			_meta?: unknown,
 			signal?: AbortSignal,
 		) {
+			const effectiveSignal =
+				signal ?? (_meta instanceof AbortSignal ? _meta : undefined);
 			const payload = text ?? "";
 
 			// Read the cache before entering the model queue. A hit spends no tokens
@@ -2106,19 +2108,36 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 				if (!options.cleanCache) {
 					prepared = await prepareUnary(ctx, options, payload);
 				}
-				return await runUnaryOnce(ctx, options, payload, signal, prepared, {
-					hasFallback: initialHasFallback,
-				});
+				return await runUnaryOnce(
+					ctx,
+					options,
+					payload,
+					effectiveSignal,
+					prepared,
+					{
+						hasFallback: initialHasFallback,
+					},
+				);
 			} catch (error) {
 				const fallbackOptions = resolveFallbackOptions(options);
 				if (isQueueFallbackBypassError(error) && !fallbackOptions) {
 					// Fallback was removed while queued; fall back to waiting on primary
 					// rather than surfacing the internal bypass signal to callers.
-					return runUnaryOnce(ctx, options, payload, signal, prepared, {
-						hasFallback: false,
-					});
+					return runUnaryOnce(
+						ctx,
+						options,
+						payload,
+						effectiveSignal,
+						prepared,
+						{
+							hasFallback: false,
+						},
+					);
 				}
-				if (!fallbackOptions || !shouldFallbackOnError(error, signal)) {
+				if (
+					!fallbackOptions ||
+					!shouldFallbackOnError(error, effectiveSignal)
+				) {
 					throw error;
 				}
 				debugLog("unary/fallback", {
@@ -2134,7 +2153,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					fallbackOptions,
 					payload,
 					prepared,
-					signal,
+					effectiveSignal,
 				);
 			}
 		},
@@ -2145,6 +2164,8 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			_meta?: unknown,
 			signal?: AbortSignal,
 		) {
+			const effectiveSignal =
+				signal ?? (_meta instanceof AbortSignal ? _meta : undefined);
 			const payload = text ?? "";
 			const promptId = options.promptId;
 			return (async function* () {
@@ -2175,7 +2196,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						payload,
 						text,
 						detectedSrcLang,
-						signal,
+						effectiveSignal,
 						initialHasFallback,
 					)) {
 						if (chunk.content || chunk.reasoning) {
@@ -2193,12 +2214,15 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 							payload,
 							text,
 							detectedSrcLang,
-							signal,
+							effectiveSignal,
 							false,
 						);
 						return;
 					}
-					if (!fallbackOptions || !shouldFallbackOnError(error, signal)) {
+					if (
+						!fallbackOptions ||
+						!shouldFallbackOnError(error, effectiveSignal)
+					) {
 						throw error;
 					}
 					debugLog("stream/fallback", {
@@ -2218,7 +2242,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						payload,
 						text,
 						detectedSrcLang,
-						signal,
+						effectiveSignal,
 						false,
 					);
 				}
