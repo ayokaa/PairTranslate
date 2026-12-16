@@ -1,4 +1,11 @@
 import { type Content, GoogleGenAI, type Part } from "@google/genai";
+import {
+	createTimeoutSignal,
+	REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+	REQUEST_TIMEOUT_LLM_UNARY_MS,
+	RequestTimeoutError,
+	withIdleTimeout,
+} from "../async/timeout";
 import { autoStripMarkdown } from "../json-autocomplete";
 import { getGoogleThinkingConfig } from "./thinking";
 import type {
@@ -54,6 +61,14 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 	};
 
 	const handleError = (error: unknown): LLMError => {
+		if (error instanceof RequestTimeoutError) {
+			return new LLMError(
+				LLMErrorType.NETWORK_ERROR,
+				error.message,
+				"google",
+				error,
+			);
+		}
 		if (error instanceof Error) {
 			let type = LLMErrorType.API_ERROR;
 			const message = error.message;
@@ -94,6 +109,11 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 			schema?: S,
 			signal?: AbortSignal,
 		) {
+			const timeout = createTimeoutSignal(
+				signal,
+				REQUEST_TIMEOUT_LLM_UNARY_MS,
+				"Google Gemini request",
+			);
 			try {
 				const [systemInstruction, contents] = convertMessages(request.messages);
 
@@ -111,7 +131,7 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 							request.thinkingBudget,
 							request.maxTokens,
 						),
-						abortSignal: signal,
+						abortSignal: timeout.signal,
 						...(schema && {
 							responseMimeType: "application/json",
 							// biome-ignore lint/suspicious/noExplicitAny: Bypass type check for SDK compatibility
@@ -143,10 +163,23 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 					providerResponse: response,
 				};
 			} catch (error) {
-				if (error instanceof Error && error.name === "AbortError") {
+				if (timeout.isTimedOut()) {
+					throw handleError(
+						new RequestTimeoutError(
+							REQUEST_TIMEOUT_LLM_UNARY_MS,
+							"Google Gemini request",
+						),
+					);
+				}
+				if (
+					signal?.aborted ||
+					(error instanceof Error && error.name === "AbortError")
+				) {
 					throw error;
 				}
 				throw handleError(error);
+			} finally {
+				timeout.cleanup();
 			}
 		},
 
@@ -155,6 +188,21 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 			schema?: S,
 			signal?: AbortSignal,
 		): AsyncGenerator<StreamChunk, EndResponse> {
+			const streamController = new AbortController();
+			const onParentAbort = () =>
+				streamController.abort(
+					signal?.reason ?? new DOMException("Aborted", "AbortError"),
+				);
+			if (signal?.aborted) {
+				onParentAbort();
+			} else {
+				signal?.addEventListener("abort", onParentAbort, { once: true });
+			}
+			const openTimeout = createTimeoutSignal(
+				streamController.signal,
+				REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+				"Google Gemini stream",
+			);
 			try {
 				const [systemInstruction, contents] = convertMessages(request.messages);
 				const stream = await client.models.generateContentStream({
@@ -170,7 +218,7 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 							request.thinkingBudget,
 							request.maxTokens,
 						),
-						abortSignal: signal,
+						abortSignal: openTimeout.signal,
 						...(schema && {
 							responseMimeType: "application/json",
 							// biome-ignore lint/suspicious/noExplicitAny: Bypass type check for SDK compatibility
@@ -179,6 +227,7 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 					},
 					contents,
 				});
+				openTimeout.disarm();
 
 				let usage = {
 					promptTokens: 0,
@@ -187,7 +236,19 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 					cachedTokens: 0,
 				};
 
-				for await (const chunk of stream) {
+				const chunks = withIdleTimeout(
+					(async function* () {
+						for await (const chunk of stream) {
+							yield chunk;
+						}
+					})(),
+					REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+					(err) => streamController.abort(err),
+					signal,
+					"Google Gemini stream",
+				);
+
+				for await (const chunk of chunks) {
 					const content = chunk.text;
 					const reasoning = chunk.candidates?.[0]?.content?.parts
 						?.filter((part) => part.thought)
@@ -215,10 +276,27 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 					usage,
 				};
 			} catch (error) {
-				if (error instanceof Error && error.name === "AbortError") {
+				if (openTimeout.isTimedOut()) {
+					throw handleError(
+						new RequestTimeoutError(
+							REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+							"Google Gemini stream",
+						),
+					);
+				}
+				if (error instanceof RequestTimeoutError) {
+					throw handleError(error);
+				}
+				if (
+					signal?.aborted ||
+					(error instanceof Error && error.name === "AbortError")
+				) {
 					throw error;
 				}
 				throw handleError(error);
+			} finally {
+				openTimeout.cleanup();
+				signal?.removeEventListener("abort", onParentAbort);
 			}
 		},
 	};

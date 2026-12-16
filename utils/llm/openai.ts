@@ -1,4 +1,11 @@
 import OpenAI from "openai";
+import {
+	createTimeoutSignal,
+	REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+	REQUEST_TIMEOUT_LLM_UNARY_MS,
+	RequestTimeoutError,
+	withIdleTimeout,
+} from "../async/timeout";
 import { autoStripMarkdown } from "../json-autocomplete";
 import {
 	getMinimaxReasoningConfig,
@@ -44,6 +51,14 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 			: getOpenAIReasoningConfig;
 
 	const handleError = (error: unknown): LLMError => {
+		if (error instanceof RequestTimeoutError) {
+			return new LLMError(
+				LLMErrorType.NETWORK_ERROR,
+				error.message,
+				"openai",
+				error,
+			);
+		}
 		if (error instanceof OpenAI.APIError) {
 			let type = LLMErrorType.API_ERROR;
 
@@ -100,19 +115,21 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 			schema?: S,
 			signal?: AbortSignal,
 		) {
+			const timeout = createTimeoutSignal(
+				signal,
+				REQUEST_TIMEOUT_LLM_UNARY_MS,
+				"OpenAI request",
+			);
 			try {
 				const messages = request.messages;
 				const reasoningConfig = getReasoningConfig(request.thinkingBudget);
 
-				const requestOptions =
-					signal !== undefined || request.maxRetries !== undefined
-						? {
-								...(signal !== undefined ? { signal } : {}),
-								...(request.maxRetries !== undefined
-									? { maxRetries: request.maxRetries }
-									: {}),
-							}
-						: undefined;
+				const requestOptions = {
+					signal: timeout.signal,
+					...(request.maxRetries !== undefined
+						? { maxRetries: request.maxRetries }
+						: {}),
+				};
 				const response = await client.chat.completions.create(
 					{
 						model: request.model,
@@ -161,10 +178,23 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 					providerResponse: response,
 				};
 			} catch (error) {
-				if (error instanceof Error && error.name === "AbortError") {
+				if (timeout.isTimedOut()) {
+					throw handleError(
+						new RequestTimeoutError(
+							REQUEST_TIMEOUT_LLM_UNARY_MS,
+							"OpenAI request",
+						),
+					);
+				}
+				if (
+					signal?.aborted ||
+					(error instanceof Error && error.name === "AbortError")
+				) {
 					throw error;
 				}
 				throw handleError(error);
+			} finally {
+				timeout.cleanup();
 			}
 		},
 
@@ -173,12 +203,27 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 			schema?: S,
 			signal?: AbortSignal,
 		): AsyncGenerator<StreamChunk, EndResponse> {
+			const streamController = new AbortController();
+			const onParentAbort = () =>
+				streamController.abort(
+					signal?.reason ?? new DOMException("Aborted", "AbortError"),
+				);
+			if (signal?.aborted) {
+				onParentAbort();
+			} else {
+				signal?.addEventListener("abort", onParentAbort, { once: true });
+			}
+			const openTimeout = createTimeoutSignal(
+				streamController.signal,
+				REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+				"OpenAI stream",
+			);
 			try {
 				const messages = request.messages;
 				const reasoningConfig = getReasoningConfig(request.thinkingBudget);
 
 				const requestOptions = {
-					...(signal !== undefined ? { signal } : {}),
+					signal: openTimeout.signal,
 					...(request.maxRetries !== undefined
 						? { maxRetries: request.maxRetries }
 						: {}),
@@ -211,13 +256,25 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 					},
 					requestOptions,
 				);
+				openTimeout.disarm();
 
 				// Providers differ on when usage shows up: OpenAI only sends it in a
 				// final usage-only chunk, while SiliconFlow attaches it to every
 				// chunk. Keep the last one and stop only when the stream ends;
 				// returning on the first usage chunk would drop all content.
 				let usage: EndResponse["usage"];
-				for await (const chunk of stream) {
+				const chunks = withIdleTimeout(
+					(async function* () {
+						for await (const chunk of stream) {
+							yield chunk;
+						}
+					})(),
+					REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+					(err) => streamController.abort(err),
+					signal,
+					"OpenAI stream",
+				);
+				for await (const chunk of chunks) {
 					const delta = chunk.choices[0]?.delta;
 					const content = delta?.content;
 					const reasoning = extractReasoning(delta);
@@ -241,10 +298,27 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 
 				return usage ? { usage } : {};
 			} catch (error) {
-				if (error instanceof Error && error.name === "AbortError") {
+				if (openTimeout.isTimedOut()) {
+					throw handleError(
+						new RequestTimeoutError(
+							REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
+							"OpenAI stream",
+						),
+					);
+				}
+				if (error instanceof RequestTimeoutError) {
+					throw handleError(error);
+				}
+				if (
+					signal?.aborted ||
+					(error instanceof Error && error.name === "AbortError")
+				) {
 					throw error;
 				}
 				throw handleError(error);
+			} finally {
+				openTimeout.cleanup();
+				signal?.removeEventListener("abort", onParentAbort);
 			}
 		},
 	};

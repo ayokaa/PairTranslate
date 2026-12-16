@@ -84,8 +84,10 @@ export type DetailedSegment = {
 	corrupted?: boolean;
 };
 
+// Flat character classes (no nested quantifiers) prevent V8 catastrophic
+// backtracking on long horizontal-rule lines such as `---...---`.
 const MALFORMED_DIVIDER_LINE =
-	/^\s*(?:[*_#>`~-]+\s*)*={4,}\s*\d+(?:\s*={2,})?(?:\s*[*_~`]+)?\s*$/m;
+	/^[ \t\r*_#>`~-]*={4,}[ \t\r]*\d+(?:[ \t\r]*={2,})?(?:[ \t\r]*[*_~`]+)?[ \t\r]*$/m;
 
 /**
  * Like splitWithDelimiter, but keeps the delimiter match of each segment so

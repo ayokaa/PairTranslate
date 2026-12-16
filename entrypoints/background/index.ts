@@ -33,7 +33,7 @@ export default defineBackground(() => {
 	});
 	browser.runtime.onConnect.addListener(frameTranslationRelay.connect);
 
-	const start = async () => {
+	const start = async (): Promise<Server<AllServices>> => {
 		await initializeSettings();
 
 		const translateService = await createTranslateService();
@@ -42,7 +42,7 @@ export default defineBackground(() => {
 		const dictionaryService = createDictionaryService();
 		const webAdaptationService = createWebAdaptationService();
 
-		const clientImpl: Server<AllServices> = {
+		return {
 			ping: async () => "pong",
 
 			cachedUnary: translateService.cachedUnary,
@@ -66,12 +66,10 @@ export default defineBackground(() => {
 			commitWebAdaptation: webAdaptationService.commitWebAdaptation,
 			deleteWebAdaptationRule: webAdaptationService.deleteWebAdaptationRule,
 		};
-
-		setupWxtServer(clientImpl, WXT_TRANSPORTATION_NAME);
 	};
-	// Pages and frames can ping together while storage initialization is pending.
+	// Pages and frames can call together while storage initialization is pending.
 	// Share the in-flight promise so they all use one service and queue hub.
-	let initialization: Promise<void> | undefined;
+	let initialization: Promise<Server<AllServices>> | undefined;
 	const initialize = () => {
 		initialization ??= start().catch((error) => {
 			initialization = undefined;
@@ -80,8 +78,10 @@ export default defineBackground(() => {
 		return initialization;
 	};
 
-	// If there is no active session, background scripts will be killed.
-	// So we should check if the RPC is ready before responding.
+	// Register RPC listeners synchronously at SW startup (MV3 requirement).
+	setupWxtServer(initialize, WXT_TRANSPORTATION_NAME);
+
+	// Handle coordination, ping wakeup, and frame summary messages.
 	browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 		if (msg?.type === PAGE_STATE_MESSAGE && typeof msg.url === "string") {
 			const operation =
@@ -121,7 +121,13 @@ export default defineBackground(() => {
 			return true;
 		}
 		if (msg === "ping") {
-			void initialize().then(() => sendResponse("pong"));
+			void initialize().then(
+				() => sendResponse("pong"),
+				(error) => {
+					console.error("Failed to initialize PairTranslate background", error);
+					sendResponse(undefined);
+				},
+			);
 			return true;
 		}
 		const tabId = sender.tab?.id;

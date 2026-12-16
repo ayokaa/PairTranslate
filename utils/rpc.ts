@@ -99,5 +99,6 @@ export * from "./rpc/factory";
 export * from "./rpc/iframe";
 export * from "./rpc/iframe-def";
 export * from "./rpc/logger";
+export * from "./rpc/resilience";
 export * from "./rpc/wxt";
 export * from "./rpc/wxt-def";

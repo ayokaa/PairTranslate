@@ -212,4 +212,27 @@ describe("page context generation gate", () => {
 
 		dispose();
 	});
+
+	test("transient transport errors do not permanently blacklist page context generation", async () => {
+		const { Closed } = await import("~/utils/rpc/core");
+		let calls = 0;
+		(window as unknown as { rpc: unknown }).rpc = {
+			unary: async () => {
+				calls++;
+				if (calls === 1) throw new Closed("SW recycled");
+				return { output: "recovered context" };
+			},
+		};
+
+		const options = {
+			model: { modelId: "model-transient" },
+			services: {},
+			srcLang: "en",
+			dstLang: "zh",
+			url: "https://example.com/transient-retry",
+		};
+		expect(await ensurePageContext(options)).toBeUndefined();
+		expect(await ensurePageContext(options)).toBe("recovered context");
+		expect(calls).toBe(2);
+	});
 });

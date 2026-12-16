@@ -201,6 +201,13 @@ test("reordered storage object keys do not turn ordinary reads into writes", asy
 	expect(writes).toBe(before);
 });
 
+test("initializeStoredSettings skips writing when settings are already normalized", async () => {
+	await initializeStoredSettings();
+	const afterFirstInit = writes;
+	await initializeStoredSettings();
+	expect(writes).toBe(afterFirstInit);
+});
+
 test("reordering rejects duplicate ids before a malformed collection can persist", () => {
 	const settings = assignSettingsIds(generateDefaultSettings());
 	expect(() =>

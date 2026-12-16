@@ -1,3 +1,4 @@
+import { RequestTimeoutError } from "~/utils/async/timeout";
 import { LLMError } from "~/utils/llm/types";
 
 export enum TranslateErrorType {
@@ -88,6 +89,69 @@ const extractMeaningfulMessage = (error: unknown, fallback: string): string => {
 	}
 
 	return fallback;
+};
+
+const RETRYABLE_TRANSPORT_PATTERNS = [
+	"message port closed",
+	"message channel closed",
+	"receiving end does not exist",
+	"could not establish connection",
+	"disconnected port",
+	"port is disconnected",
+	"port is already closed",
+	"port disconnected",
+	"extension background is unavailable",
+	"connection closed",
+];
+
+/**
+ * Whether the extension itself was reloaded or unloaded. Retrying against an
+ * invalidated extension context can never succeed and must stop immediately.
+ */
+export const isExtensionContextInvalidatedError = (error: unknown): boolean => {
+	const message = extractMeaningfulMessage(error, "").toLowerCase();
+	return message.includes("extension context invalidated");
+};
+
+/**
+ * Whether an error represents a transient extension transport/SW interruption
+ * that can recover by reconnecting and replaying an idempotent call.
+ */
+export const isRetryableTransportError = (error: unknown): boolean => {
+	if (!error || isExtensionContextInvalidatedError(error)) return false;
+	// Explicit TranslateErrors originate from application/upstream layers unless
+	// tagged with RPC_CLOSED; never match upstream messages like "connection closed".
+	if (isTranslateError(error)) {
+		return error.code === "RPC_CLOSED";
+	}
+	if (typeof error === "object") {
+		const obj = error as { name?: unknown; code?: unknown };
+		if (obj.name === "AbortError") return false;
+		if (obj.name === "Closed" || obj.name === "TransportationError") {
+			return true;
+		}
+		if (obj.code === "RPC_CLOSED") return true;
+	}
+	const message = extractMeaningfulMessage(error, "").toLowerCase();
+	if (!message) return false;
+	return RETRYABLE_TRANSPORT_PATTERNS.some((pattern) =>
+		message.includes(pattern),
+	);
+};
+
+export const isTimeoutError = (error: unknown): boolean => {
+	if (error instanceof RequestTimeoutError) return true;
+	if (typeof error === "object" && error !== null) {
+		const obj = error as { name?: unknown; code?: unknown };
+		if (
+			obj.name === "RequestTimeoutError" ||
+			obj.name === "TimeoutError" ||
+			obj.code === "TIMEOUT"
+		) {
+			return true;
+		}
+	}
+	return false;
 };
 
 // Helper function to extract error code from any error object
@@ -228,6 +292,25 @@ export const convertFromTranslationError = (error: unknown): TranslateError => {
 
 // Convert generic errors to TranslateError
 export const convertGenericError = (error: unknown): TranslateError => {
+	if (isTranslateError(error)) {
+		return error;
+	}
+	if (isRetryableTransportError(error)) {
+		const message = extractMeaningfulMessage(error, "Connection closed");
+		return createTranslateError(
+			TranslateErrorType.NETWORK_ERROR,
+			message,
+			"RPC_CLOSED",
+		);
+	}
+	if (isTimeoutError(error)) {
+		const message = extractMeaningfulMessage(error, "Request timed out");
+		return createTranslateError(
+			TranslateErrorType.NETWORK_ERROR,
+			message,
+			"TIMEOUT",
+		);
+	}
 	const message = extractMeaningfulMessage(error, "Unknown error");
 	const code = extractErrorCode(error);
 

@@ -171,6 +171,21 @@ export async function installModel(browser, behavior = {}) {
 					}
 				});
 			});
+			chrome.runtime.onMessage.addListener((message) => {
+				if (
+					message &&
+					typeof message === "object" &&
+					message.__ptRpc === "call" &&
+					typeof message.method === "string"
+				) {
+					globalThis.fixtureRPC[message.method] =
+						(globalThis.fixtureRPC[message.method] ?? 0) + 1;
+					globalThis.fixtureEvents.push({
+						method: message.method,
+						time: performance.now(),
+					});
+				}
+			});
 			globalThis.fixtureGate = undefined;
 			globalThis.fetch = async (input, init) => {
 				const request = new Request(input, init);

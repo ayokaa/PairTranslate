@@ -423,3 +423,64 @@ test("forwards fallback selection and resets streamed content on mid-stream fall
 	expect(read()).toBe("clean fallback");
 	expect(read.reasoning).toBe("fallback thought");
 });
+
+test("errored batch and single retries stay cache-first and classify Closed as NETWORK_ERROR", async () => {
+	const { TranslateErrorType } = await import("~/utils/errors");
+	const { Closed } = await import("~/utils/rpc/core");
+	unary.mockRejectedValueOnce(new Closed("SW terminated"));
+	const [read, retry] = start(async () => {}, { takeCached: () => null });
+	await flush();
+
+	expect(read()[0].error?.type).toBe(TranslateErrorType.NETWORK_ERROR);
+	expect(read()[0].error?.code).toBe("RPC_CLOSED");
+
+	// Retrying an errored batch must NOT cleanCache.
+	unary.mockResolvedValueOnce({
+		output: ["recovered from cache"],
+		skipped: false,
+	});
+	retry();
+	await flush();
+	expect(unary.mock.calls[1][1]).toMatchObject({ cleanCache: false });
+	expect(read()[0]()).toBe("recovered from cache");
+
+	// Retrying an errored single segment must NOT cleanCache either.
+	unary.mockRejectedValueOnce(new Closed("SW terminated again"));
+	retry(0);
+	await flush();
+	expect(read()[0].error?.type).toBe(TranslateErrorType.NETWORK_ERROR);
+
+	unary.mockResolvedValueOnce({ output: ["single recovered"], skipped: false });
+	retry(0);
+	await flush();
+	expect(unary.mock.calls[3][1]).toMatchObject({ cleanCache: false });
+	expect(read()[0]()).toBe("single recovered");
+});
+
+test("createTranslation cancels in-flight requests on cleanup after async preflight", async () => {
+	let capturedSignal: AbortSignal | undefined;
+	unary.mockImplementationOnce((...args: unknown[]) => {
+		const signal = args[3] as AbortSignal | undefined;
+		return new Promise((_resolve, reject) => {
+			capturedSignal = signal;
+			signal?.addEventListener("abort", () =>
+				reject(new DOMException("Aborted", "AbortError")),
+			);
+		});
+	});
+	createRoot((dispose) => {
+		disposers.push(dispose);
+		createTranslation<string>(() => "Original", {
+			stream: false,
+			promptId: PROMPT_ID.summary,
+			model: () => ({ modelId: "model-1" }),
+			srcLang: () => "en",
+			dstLang: () => "zh-CN",
+		});
+	});
+	await flush();
+	expect(capturedSignal).toBeDefined();
+	expect(capturedSignal?.aborted).toBe(false);
+	disposers.pop()?.();
+	expect(capturedSignal?.aborted).toBe(true);
+});

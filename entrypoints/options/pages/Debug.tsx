@@ -84,9 +84,13 @@ export default (props: DebugProps) => {
 			entries.map(async ([serviceId, service]) => {
 				try {
 					const iterator = window.rpc.queueStatus(serviceId);
-					const { value } = await iterator.next();
-					if (iterator.return) {
-						await iterator.return();
+					let value: unknown;
+					try {
+						({ value } = await iterator.next());
+					} finally {
+						if (iterator.return) {
+							await iterator.return();
+						}
 					}
 					return {
 						serviceId,
