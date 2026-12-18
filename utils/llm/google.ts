@@ -2,7 +2,6 @@ import { type Content, GoogleGenAI, type Part } from "@google/genai";
 import {
 	createTimeoutSignal,
 	REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
-	REQUEST_TIMEOUT_LLM_UNARY_MS,
 	RequestTimeoutError,
 	withIdleTimeout,
 } from "../async/timeout";
@@ -109,11 +108,6 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 			schema?: S,
 			signal?: AbortSignal,
 		) {
-			const timeout = createTimeoutSignal(
-				signal,
-				REQUEST_TIMEOUT_LLM_UNARY_MS,
-				"Google Gemini request",
-			);
 			try {
 				const [systemInstruction, contents] = convertMessages(request.messages);
 
@@ -131,7 +125,7 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 							request.thinkingBudget,
 							request.maxTokens,
 						),
-						abortSignal: timeout.signal,
+						abortSignal: signal,
 						...(schema && {
 							responseMimeType: "application/json",
 							// biome-ignore lint/suspicious/noExplicitAny: Bypass type check for SDK compatibility
@@ -163,14 +157,6 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 					providerResponse: response,
 				};
 			} catch (error) {
-				if (timeout.isTimedOut()) {
-					throw handleError(
-						new RequestTimeoutError(
-							REQUEST_TIMEOUT_LLM_UNARY_MS,
-							"Google Gemini request",
-						),
-					);
-				}
 				if (
 					signal?.aborted ||
 					(error instanceof Error && error.name === "AbortError")
@@ -178,8 +164,6 @@ export function createGoogleClient(config: ClientConfig): LLMClient {
 					throw error;
 				}
 				throw handleError(error);
-			} finally {
-				timeout.cleanup();
 			}
 		},
 
