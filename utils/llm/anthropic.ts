@@ -2,7 +2,6 @@ import Anthropic from "@anthropic-ai/sdk";
 import {
 	createTimeoutSignal,
 	REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
-	REQUEST_TIMEOUT_LLM_UNARY_MS,
 	RequestTimeoutError,
 	withIdleTimeout,
 } from "../async/timeout";
@@ -104,11 +103,6 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 			S extends JSONSchema,
 			O extends S extends undefined ? string : object,
 		>(request: ChatRequest, schema?: S, signal?: AbortSignal) {
-			const timeout = createTimeoutSignal(
-				signal,
-				REQUEST_TIMEOUT_LLM_UNARY_MS,
-				"Anthropic request",
-			);
 			try {
 				const [systemMessage, messages] = convertMessages(request.messages);
 				const rawMaxTokens = request.maxTokens || 2 ** 16;
@@ -123,7 +117,7 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 				);
 
 				const requestOptions = {
-					signal: timeout.signal,
+					...(signal !== undefined ? { signal } : {}),
 					...(request.maxRetries !== undefined
 						? { maxRetries: request.maxRetries }
 						: {}),
@@ -172,14 +166,6 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 					providerResponse: response,
 				};
 			} catch (error) {
-				if (timeout.isTimedOut()) {
-					throw handleError(
-						new RequestTimeoutError(
-							REQUEST_TIMEOUT_LLM_UNARY_MS,
-							"Anthropic request",
-						),
-					);
-				}
 				if (
 					signal?.aborted ||
 					(error instanceof Error && error.name === "AbortError")
@@ -187,8 +173,6 @@ export function createAnthropicClient(config: ClientConfig): LLMClient {
 					throw error;
 				}
 				throw handleError(error);
-			} finally {
-				timeout.cleanup();
 			}
 		},
 

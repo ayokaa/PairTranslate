@@ -1,10 +1,8 @@
 /**
- * Request timeout budgets (fast-fail defaults approved by user):
- * - LLM unary calls: 90s
+ * Request timeout budgets:
  * - LLM streaming idle gap (TTFT or between chunks): 45s
  * - Traditional translation API calls: 30s
  */
-export const REQUEST_TIMEOUT_LLM_UNARY_MS = 90_000;
 export const REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS = 45_000;
 export const REQUEST_TIMEOUT_TRADITIONAL_MS = 30_000;
 

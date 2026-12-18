@@ -2,7 +2,6 @@ import OpenAI from "openai";
 import {
 	createTimeoutSignal,
 	REQUEST_TIMEOUT_LLM_STREAM_IDLE_MS,
-	REQUEST_TIMEOUT_LLM_UNARY_MS,
 	RequestTimeoutError,
 	withIdleTimeout,
 } from "../async/timeout";
@@ -115,21 +114,19 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 			schema?: S,
 			signal?: AbortSignal,
 		) {
-			const timeout = createTimeoutSignal(
-				signal,
-				REQUEST_TIMEOUT_LLM_UNARY_MS,
-				"OpenAI request",
-			);
 			try {
 				const messages = request.messages;
 				const reasoningConfig = getReasoningConfig(request.thinkingBudget);
 
-				const requestOptions = {
-					signal: timeout.signal,
-					...(request.maxRetries !== undefined
-						? { maxRetries: request.maxRetries }
-						: {}),
-				};
+				const requestOptions =
+					signal !== undefined || request.maxRetries !== undefined
+						? {
+								...(signal !== undefined ? { signal } : {}),
+								...(request.maxRetries !== undefined
+									? { maxRetries: request.maxRetries }
+									: {}),
+							}
+						: undefined;
 				const response = await client.chat.completions.create(
 					{
 						model: request.model,
@@ -178,14 +175,6 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 					providerResponse: response,
 				};
 			} catch (error) {
-				if (timeout.isTimedOut()) {
-					throw handleError(
-						new RequestTimeoutError(
-							REQUEST_TIMEOUT_LLM_UNARY_MS,
-							"OpenAI request",
-						),
-					);
-				}
 				if (
 					signal?.aborted ||
 					(error instanceof Error && error.name === "AbortError")
@@ -193,8 +182,6 @@ export function createOpenAIClient(config: ClientConfig): LLMClient {
 					throw error;
 				}
 				throw handleError(error);
-			} finally {
-				timeout.cleanup();
 			}
 		},
 
