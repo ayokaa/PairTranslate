@@ -47,12 +47,13 @@ export default (props: SummaryPanelProps) => {
 	});
 
 	// A repeated trigger (popup button or shortcut) while the panel is open bumps
-	// the token, so the summary is regenerated in place instead of being ignored.
+	// the token, so the summary re-runs in place cache-first instead of being
+	// ignored or spending another model request.
 	createEffect(
 		on(
 			() => props.refreshToken,
 			() => {
-				retry();
+				retry({ cleanCache: false });
 			},
 			{ defer: true },
 		),
@@ -73,7 +74,7 @@ export default (props: SummaryPanelProps) => {
 				<Show when={result.error}>
 					<div class="flex flex-col gap-3">
 						<Alert variant="error" size="sm" title={result.error?.message} />
-						<Button size="sm" variant="primary" onClick={retry}>
+						<Button size="sm" variant="primary" onClick={() => retry()}>
 							{t("common.retry")}
 						</Button>
 					</div>
@@ -102,7 +103,7 @@ export default (props: SummaryPanelProps) => {
 						size="xs"
 						variant="ghost"
 						onClick={() => {
-							retry();
+							retry({ cleanCache: true });
 						}}
 					>
 						{t("common.retry")}
