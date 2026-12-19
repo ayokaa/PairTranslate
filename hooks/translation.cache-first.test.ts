@@ -484,3 +484,50 @@ test("createTranslation cancels in-flight requests on cleanup after async prefli
 	disposers.pop()?.();
 	expect(capturedSignal?.aborted).toBe(true);
 });
+
+test("single retry honors an explicit cache policy and keeps default error recovery cache-first", async () => {
+	let read!: ReturnType<typeof createTranslation<string>>[0];
+	let retry!: ReturnType<typeof createTranslation<string>>[1];
+	createRoot((dispose) => {
+		disposers.push(dispose);
+		[read, retry] = createTranslation<string>(() => "Original", {
+			promptId: PROMPT_ID.summary,
+			model: () => ({ modelId: "model-1" }),
+			srcLang: () => "en",
+			dstLang: () => "zh-CN",
+		});
+	});
+	await flush();
+	expect(unary).toHaveBeenCalledTimes(1);
+	expect(
+		(unary.mock.calls[0][1] as { cleanCache?: boolean }).cleanCache,
+	).toBeUndefined();
+
+	retry({ cleanCache: false });
+	await flush();
+	expect(unary).toHaveBeenCalledTimes(2);
+	expect(unary.mock.calls[1][1]).toMatchObject({ cleanCache: false });
+
+	retry({ cleanCache: true });
+	await flush();
+	expect(unary).toHaveBeenCalledTimes(3);
+	expect(unary.mock.calls[2][1]).toMatchObject({ cleanCache: true });
+
+	// Without an explicit policy, a succeeded result still forces a refresh...
+	retry();
+	await flush();
+	expect(unary).toHaveBeenCalledTimes(4);
+	expect(unary.mock.calls[3][1]).toMatchObject({ cleanCache: true });
+
+	// ...while recovering from an error stays cache-first.
+	unary.mockRejectedValueOnce(new Error("model unavailable"));
+	retry({ cleanCache: true });
+	await flush();
+	expect(read.error).toBeDefined();
+	expect(unary).toHaveBeenCalledTimes(5);
+
+	retry();
+	await flush();
+	expect(unary).toHaveBeenCalledTimes(6);
+	expect(unary.mock.calls[5][1]).toMatchObject({ cleanCache: false });
+});

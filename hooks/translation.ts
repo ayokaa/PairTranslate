@@ -557,10 +557,20 @@ export function createBatchTranslation(
 }
 
 type ResultWithReasoning<T> = Result<T> & { reasoning?: string };
-type SingleReturn<T> = readonly [ResultWithReasoning<T>, retry: () => void];
+type RetryOptions = {
+	/**
+	 * Whether to bypass the cache. When omitted, errored results retry
+	 * cache-first and succeeded results force a fresh translation.
+	 */
+	cleanCache?: boolean;
+};
+type SingleReturn<T> = readonly [
+	ResultWithReasoning<T>,
+	retry: (options?: RetryOptions) => void,
+];
 type SingleStreamReturn<T> = readonly [
 	ResultWithReasoning<T> & { len: number; streaming: boolean },
-	retry: () => void,
+	retry: (options?: RetryOptions) => void,
 ];
 
 export function createTranslation<T = string>(
@@ -860,11 +870,12 @@ export function createTranslation<T>(
 		doTranslate(text_);
 	});
 
-	const retry = () => {
+	const retry = (options?: RetryOptions) => {
 		const text_ = text();
 		if (text_.length === 0) return;
-		const hasError = untrack(() => error() !== undefined);
-		doTranslate(text_, !hasError);
+		const cleanCache =
+			options?.cleanCache ?? untrack(() => error() === undefined);
+		doTranslate(text_, cleanCache);
 	};
 
 	function read(): T | undefined {

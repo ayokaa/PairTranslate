@@ -274,7 +274,7 @@ const Translate = (props: { textContext: TextContext }) => {
 					</span>
 					<Button
 						size="sm"
-						onClick={retry}
+						onClick={() => retry()}
 						disabled={data.loading || data.streaming}
 					>
 						{data.len !== null && data.streaming ? (

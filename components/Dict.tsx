@@ -326,7 +326,7 @@ export default (props: DictionaryEntry) => {
 												<Button
 													variant="ghost"
 													size="xs"
-													onClick={retryTranslation}
+													onClick={() => retryTranslation()}
 												>
 													<RotateCcw size={12} />
 												</Button>
