@@ -8,7 +8,10 @@ import { PROMPT_ID, STORAGE_KEYS } from "~/utils/constants";
 import {
 	convertFromLLMError,
 	convertFromTranslationError,
+	convertGenericError,
 	createTranslateError,
+	isTranslateError,
+	type TranslateError,
 	TranslateErrorType,
 } from "~/utils/errors";
 import {
@@ -33,9 +36,11 @@ import { createLLMClient } from "~/utils/llm";
 import { appendReasoningContent } from "~/utils/llm/reasoning";
 import type { ThinkingBudget } from "~/utils/llm/thinking";
 import { createThinkingFilter } from "~/utils/llm/thinking-filter";
+import { LLMError } from "~/utils/llm/types";
 import {
 	alignSegments,
 	type DetailedSegment,
+	isStringArrayOutput,
 	type PromptStepOutput,
 } from "~/utils/prompt/delimiter";
 import {
@@ -78,12 +83,20 @@ import {
 	type TranslationStreamChunk,
 } from "~/utils/translation-result";
 import {
+	joinSplitText,
+	splitIntoSentences,
+	splitTextForRetry,
+} from "~/utils/translation-split";
+import {
 	type ModelUsageDelta,
 	recordTranslationStats,
 } from "~/utils/translation-stats";
 import type { TranslateContext } from "~/utils/types";
 import { createCacheSnapshots } from "./cache-snapshots";
-import { mergeTranslationResults } from "./translation-results";
+import {
+	mergeTranslationResults,
+	translationFailureMessage,
+} from "./translation-results";
 
 const SINGLE_TEXT_SERVICES = new Set(["deeplx", "browser"]);
 
@@ -1581,6 +1594,25 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			if (aligned.missing.length === 0) finalValue = aligned.values;
 		}
 
+		// A 200 response can carry a refusal instead of an error (OpenAI
+		// `content_filter`, Anthropic `stop_reason: "refusal"`, Gemini
+		// `blockReason`). An empty result for non-empty source text is a failure,
+		// not a translation: throwing here lets the split retry isolate the
+		// rejected part before anything empty is cached.
+		const sourceHasText = Array.isArray(payload)
+			? payload.some((entry) => entry.trim() !== "")
+			: payload.trim() !== "";
+		const resultIsEmpty = Array.isArray(finalValue)
+			? finalValue.length === 0 ||
+				finalValue.every((entry) => String(entry ?? "").trim() === "")
+			: String(finalValue ?? "").trim() === "";
+		if (sourceHasText && resultIsEmpty && SPLIT_PROMPTS[promptId]) {
+			throw createTranslateError(
+				TranslateErrorType.VALIDATION_ERROR,
+				"Empty translation",
+			);
+		}
+
 		if (cacheKey) {
 			await setCacheEntry(cacheKey, {
 				output: finalValue,
@@ -1892,6 +1924,516 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 		return wrapResult(mergedResponse);
 	};
 
+	/**
+	 * Prompts whose segments can be translated independently after a failure.
+	 * Summary and page-context prompts are excluded: splitting their input
+	 * changes what a single aggregated output means.
+	 */
+	const SPLIT_PROMPTS: Record<string, true> = {
+		[PROMPT_ID.batchTranslate]: true,
+		[PROMPT_ID.translate]: true,
+		[PROMPT_ID.inputTranslate]: true,
+		[PROMPT_ID.dictionaryTranslate]: true,
+	};
+
+	/**
+	 * A failed request may fan out into further requests. Four levels isolate
+	 * one segment in an 8-segment batch (three halvings) and still split that
+	 * segment once. The budget covers the measured worst case (14 group
+	 * requests) plus isolating one long segment's sentences.
+	 */
+	const SPLIT_MAX_DEPTH = 4;
+	const SPLIT_REQUEST_BUDGET = 24;
+
+	/**
+	 * Provider policy messages are the only signal that survives the error
+	 * conversion: a moderation rejection arrives as a 400 VALIDATION_ERROR on
+	 * all three providers, while API_ERROR may mean an outage. Splitting is
+	 * only useful when the payload, not the channel, is the problem.
+	 */
+	const CONTENT_REJECTION =
+		/content[_ -]?(?:policy|filter)|content_policy_violation|safety|moderat|flagged|prohibit|refus|blocked/i;
+
+	const splitEligibleError = (
+		error: unknown,
+		signal?: AbortSignal,
+	): boolean => {
+		if (isAbortError(error, signal) || isQueueFallbackBypassError(error)) {
+			return false;
+		}
+		const translated: TranslateError = isTranslateError(error)
+			? error
+			: error instanceof LLMError
+				? convertFromLLMError(error)
+				: convertGenericError(error);
+		if (
+			translated.type === TranslateErrorType.VALIDATION_ERROR ||
+			translated.type === TranslateErrorType.CONTENT_TOO_LONG
+		) {
+			return true;
+		}
+		return (
+			translated.type === TranslateErrorType.API_ERROR &&
+			CONTENT_REJECTION.test(`${translated.message} ${translated.code ?? ""}`)
+		);
+	};
+
+	type SplitOutcome = {
+		values: (string | undefined)[];
+		errors: (string | undefined)[];
+	};
+
+	/**
+	 * Retry a failed translation by splitting it. Batch payloads are halved by
+	 * character weight until the rejected segment stands alone; that segment is
+	 * then split at sentence boundaries. A piece that stays rejected keeps its
+	 * source text, so the rest of the segment still gets translated.
+	 *
+	 * Returns undefined when the payload offers no safe split, when no part
+	 * succeeded, or when the request budget is exhausted. The caller then keeps
+	 * the original error (and its model fallback).
+	 */
+	const runSplitUnary = async (
+		ctx: TranslateContext,
+		options: TranslateOptions,
+		payload: TranslatePayload,
+		signal: AbortSignal | undefined,
+		prepared: PreparedUnary | undefined,
+		failure?: unknown,
+	): Promise<TranslationResponse<unknown> | undefined> => {
+		const promptId = options.promptId;
+		if (!SPLIT_PROMPTS[promptId]) return undefined;
+		let compiled: CompiledPrompt | undefined;
+		try {
+			compiled = getPrompt(promptId);
+		} catch {
+			return undefined;
+		}
+		const textSplitSupported =
+			compiled.input === "stringArray" ||
+			(compiled.input === "string" &&
+				compiled.steps.every((step) => step.output === "string"));
+		const batchSplitSupported =
+			compiled.input === "stringArray" &&
+			compiled.steps.every((step) => isStringArrayOutput(step.output));
+		if (!textSplitSupported) return undefined;
+
+		const cacheState =
+			prepared && !prepared.skip
+				? prepared
+				: await prepareUnary(ctx, { ...options, cleanCache: false }, payload, {
+						recordHits: false,
+					});
+		if (cacheState.skip) return undefined;
+		const target = cacheState.target;
+		// Only LLM providers reject content per segment. Traditional services
+		// report transport or size errors that splitting cannot resolve.
+		if (target.kind !== "llm") return undefined;
+		// The model's existing batch token limit is the block size: one retry
+		// piece never exceeds what a normal batch may send.
+		const splitTokens = getQueueConfig(options.modelId).maxTokensPerBatch;
+
+		const budget = { used: 0 };
+		const baseOptions: TranslateOptions = {
+			...options,
+			srcLang: cacheState.effectiveSrcLang,
+			cleanCache: false,
+			fallback: undefined,
+		};
+		const preparation = {
+			skipSourceLanguageDetection: true,
+			recordHits: false,
+		};
+		// A string-array prompt keeps pieces aligned in one request. A
+		// string-input prompt would join them into one output, so its pieces go
+		// one by one.
+		const batchPieces = compiled.input === "stringArray";
+
+		const requestGroup = async (
+			texts: string[],
+			useThinCache: boolean,
+		): Promise<TranslationResponse<unknown> | undefined> => {
+			if (budget.used >= SPLIT_REQUEST_BUDGET) return undefined;
+			signal?.throwIfAborted();
+			budget.used += 1;
+			return runUnaryOnce(
+				ctx,
+				{ ...baseOptions, thinCache: useThinCache },
+				texts,
+				signal,
+				undefined,
+				{
+					...preparation,
+					skipWholeBatchCache: !useThinCache,
+				},
+			);
+		};
+
+		const readResponse = (
+			response: TranslationResponse<unknown>,
+			count: number,
+		): SplitOutcome => {
+			const output = Array.isArray(response.output)
+				? response.output
+				: [response.output];
+			const values = Array.from({ length: count }, (_, index) => {
+				const value = output[index];
+				if (response.errors?.[index]) return undefined;
+				return typeof value === "string" && value.trim() !== ""
+					? value
+					: undefined;
+			});
+			return {
+				values,
+				errors: values.map((value, index) =>
+					value !== undefined
+						? undefined
+						: (response.errors?.[index] ??
+							(output[index] === undefined
+								? `Expected ${count} translations, but got ${output.length}`
+								: "Empty translation")),
+				),
+			};
+		};
+
+		const failedOutcome = (count: number, error: unknown): SplitOutcome => ({
+			values: new Array<string | undefined>(count).fill(undefined),
+			errors: new Array<string | undefined>(count).fill(
+				translationFailureMessage(error),
+			),
+		});
+
+		const balancedSplit = <T>(
+			items: readonly T[],
+			weight: (item: T) => number,
+		): [T[], T[]] => {
+			if (items.length <= 1) return [items.slice(), []];
+			const total = items.reduce((sum, item) => sum + weight(item), 0);
+			let accumulated = 0;
+			let cut = 1;
+			for (let index = 0; index < items.length - 1; index++) {
+				accumulated += weight(items[index]);
+				if (accumulated >= total / 2) {
+					cut = index + 1;
+					break;
+				}
+			}
+			return [items.slice(0, cut), items.slice(cut)];
+		};
+
+		const textSplitIndices = new Set<number>();
+
+		const translateSinglePiece = async (
+			text: string,
+			depth: number,
+		): Promise<string | undefined> => {
+			signal?.throwIfAborted();
+			let response: TranslationResponse<unknown> | undefined;
+			try {
+				response = await requestGroup([text], false);
+			} catch (error) {
+				signal?.throwIfAborted();
+				if (isAbortError(error, signal)) throw error;
+				if (splitEligibleError(error, signal)) {
+					return isolatePiece(text, depth);
+				}
+				return undefined;
+			}
+			if (response) {
+				const value = readResponse(response, 1).values[0];
+				if (value !== undefined) return value;
+			}
+			return isolatePiece(text, depth);
+		};
+
+		const translateOne = async (text: string): Promise<string | undefined> => {
+			signal?.throwIfAborted();
+			try {
+				const response = await requestGroup([text], false);
+				if (!response) return undefined;
+				return readResponse(response, 1).values[0];
+			} catch (error) {
+				signal?.throwIfAborted();
+				if (isAbortError(error, signal)) throw error;
+				return undefined;
+			}
+		};
+
+		const isolatePiece = async (
+			text: string,
+			depth: number,
+		): Promise<string | undefined> => {
+			if (depth >= SPLIT_MAX_DEPTH) return undefined;
+			const split = splitTextForRetry(text, splitTokens);
+			if (split) {
+				const values = await translatePieceGroup(
+					split.pieces.map((piece) => piece.text),
+					depth + 1,
+				);
+				const joined = joinSplitText(split, values);
+				if (joined.translated > 0) return joined.text;
+			}
+			const sentences = splitIntoSentences(text);
+			if (!sentences) return undefined;
+			const values = await Promise.all(
+				sentences.pieces.map((piece) => translateOne(piece.text)),
+			);
+			const joined = joinSplitText(sentences, values);
+			return joined.translated > 0 ? joined.text : undefined;
+		};
+
+		const splitPieceGroup = async (
+			items: string[],
+			depth: number,
+		): Promise<(string | undefined)[]> => {
+			if (items.length === 1) {
+				return [await isolatePiece(items[0], depth)];
+			}
+			if (depth >= SPLIT_MAX_DEPTH) {
+				return new Array<string | undefined>(items.length).fill(undefined);
+			}
+			const [left, right] = balancedSplit(items, (item) => item.length);
+			const [leftValues, rightValues] = await Promise.all([
+				translatePieceGroup(left, depth + 1),
+				translatePieceGroup(right, depth + 1),
+			]);
+			return [...leftValues, ...rightValues];
+		};
+
+		const translatePieceGroup = async (
+			items: string[],
+			depth: number,
+		): Promise<(string | undefined)[]> => {
+			signal?.throwIfAborted();
+			if (items.length === 0) return [];
+			// A string-input LLM prompt joins an array into one output, so its
+			// pieces have to be requested one by one; a stringArray prompt or a
+			// traditional service keeps them aligned in one request.
+			if (!batchPieces) {
+				return Promise.all(
+					items.map((item) => translateSinglePiece(item, depth)),
+				);
+			}
+			let response: TranslationResponse<unknown> | undefined;
+			try {
+				response = await requestGroup(items, false);
+			} catch (error) {
+				signal?.throwIfAborted();
+				if (isAbortError(error, signal)) throw error;
+				if (!splitEligibleError(error, signal) || depth >= SPLIT_MAX_DEPTH) {
+					return new Array<string | undefined>(items.length).fill(undefined);
+				}
+				return splitPieceGroup(items, depth);
+			}
+			if (!response) {
+				return new Array<string | undefined>(items.length).fill(undefined);
+			}
+			const outcome = readResponse(response, items.length);
+			const missing = outcome.values.flatMap((value, index) =>
+				value === undefined ? [index] : [],
+			);
+			if (missing.length === 0) return outcome.values;
+			if (depth >= SPLIT_MAX_DEPTH) return outcome.values;
+			if (missing.length === items.length) {
+				return splitPieceGroup(items, depth);
+			}
+			const retried = await translatePieceGroup(
+				missing.map((index) => items[index]),
+				depth + 1,
+			);
+			missing.forEach((position, index) => {
+				outcome.values[position] = retried[index];
+			});
+			return outcome.values;
+		};
+
+		const splitSegment = async (
+			index: number,
+			texts: string[],
+			error?: unknown,
+		): Promise<SplitOutcome> => {
+			const split =
+				splitTextForRetry(texts[index], splitTokens) ??
+				splitIntoSentences(texts[index]);
+			if (!split) {
+				return {
+					values: [undefined],
+					errors: [translationFailureMessage(error)],
+				};
+			}
+			textSplitIndices.add(index);
+			const values = await translatePieceGroup(
+				split.pieces.map((piece) => piece.text),
+				0,
+			);
+			const joined = joinSplitText(split, values);
+			if (joined.translated === 0) {
+				return {
+					values: [undefined],
+					errors: [translationFailureMessage(error)],
+				};
+			}
+			return { values: [joined.text], errors: [undefined] };
+		};
+
+		const splitIndices = async (
+			indices: number[],
+			texts: string[],
+			depth: number,
+			error?: unknown,
+		): Promise<SplitOutcome> => {
+			signal?.throwIfAborted();
+			if (indices.length === 0) return { values: [], errors: [] };
+			if (indices.length === 1) return splitSegment(indices[0], texts, error);
+			if (depth >= SPLIT_MAX_DEPTH) {
+				return failedOutcome(indices.length, error);
+			}
+			const [left, right] = balancedSplit(
+				indices,
+				(index) => (texts[index] ?? "").length,
+			);
+			const settled = await Promise.allSettled([
+				translateIndexGroup(left, texts, depth + 1),
+				translateIndexGroup(right, texts, depth + 1),
+			]);
+			signal?.throwIfAborted();
+			for (const entry of settled) {
+				if (entry.status === "rejected" && isAbortError(entry.reason, signal)) {
+					throw entry.reason;
+				}
+			}
+			const leftOutcome =
+				settled[0].status === "fulfilled"
+					? settled[0].value
+					: failedOutcome(left.length, settled[0].reason);
+			const rightOutcome =
+				settled[1].status === "fulfilled"
+					? settled[1].value
+					: failedOutcome(right.length, settled[1].reason);
+			return {
+				values: [...leftOutcome.values, ...rightOutcome.values],
+				errors: [...leftOutcome.errors, ...rightOutcome.errors],
+			};
+		};
+
+		const translateIndexGroup = async (
+			indices: number[],
+			texts: string[],
+			depth: number,
+		): Promise<SplitOutcome> => {
+			signal?.throwIfAborted();
+			if (indices.length === 0) return { values: [], errors: [] };
+			const groupTexts = indices.map((index) => texts[index] ?? "");
+			let response: TranslationResponse<unknown> | undefined;
+			try {
+				response = await requestGroup(groupTexts, options.thinCache === true);
+			} catch (error) {
+				signal?.throwIfAborted();
+				if (isAbortError(error, signal)) throw error;
+				if (splitEligibleError(error, signal)) {
+					return splitIndices(indices, texts, depth, error);
+				}
+				return failedOutcome(indices.length, error);
+			}
+			if (!response) return failedOutcome(indices.length, undefined);
+			const outcome = readResponse(response, indices.length);
+			const missing = outcome.values.flatMap((value, index) =>
+				value === undefined ? [index] : [],
+			);
+			if (missing.length === 0) return outcome;
+			if (depth >= SPLIT_MAX_DEPTH) return outcome;
+			if (missing.length === indices.length) {
+				return splitIndices(
+					indices,
+					texts,
+					depth,
+					outcome.errors[0] ? new Error(outcome.errors[0]) : undefined,
+				);
+			}
+			const retried = await translateIndexGroup(
+				missing.map((index) => indices[index]),
+				texts,
+				depth + 1,
+			);
+			missing.forEach((position, index) => {
+				outcome.values[position] = retried.values[index];
+				outcome.errors[position] = retried.errors[index];
+			});
+			return outcome;
+		};
+
+		if (Array.isArray(payload)) {
+			if (!batchSplitSupported && payload.length > 1) return undefined;
+			const texts = payload;
+			const targets = cacheState.thinCacheState
+				? cacheState.thinCacheState.missing.slice()
+				: texts.map((_, index) => index);
+			if (targets.length === 0) return undefined;
+			const outcome = await splitIndices(targets, texts, 0, failure);
+			const finalValues = cacheState.thinCacheState
+				? cacheState.thinCacheState.values.slice()
+				: new Array<string | undefined>(texts.length).fill(undefined);
+			const errors = new Array<string | undefined>(texts.length).fill(
+				undefined,
+			);
+			targets.forEach((target, position) => {
+				if (outcome.values[position] !== undefined) {
+					finalValues[target] = outcome.values[position];
+				} else {
+					errors[target] = outcome.errors[position];
+				}
+			});
+			if (!finalValues.some((value) => value !== undefined)) {
+				return undefined;
+			}
+			const writes: { key: ArrayBuffer; value: CachedValue }[] = [];
+			if (cacheState.thinCacheState) {
+				for (const index of textSplitIndices) {
+					const value = finalValues[index];
+					if (value !== undefined && errors[index] === undefined) {
+						writes.push({
+							key: cacheState.thinCacheState.keys[index],
+							value: { output: value },
+						});
+					}
+				}
+			}
+			await setCacheEntries(writes);
+			if (
+				cacheState.cacheKey &&
+				!errors.some(Boolean) &&
+				finalValues.every((value) => value !== undefined)
+			) {
+				await setCacheEntry(cacheState.cacheKey, { output: finalValues });
+			}
+			return createTranslationResponse(
+				texts,
+				finalValues.map((value) => value ?? ""),
+				promptId,
+				{
+					modelId: options.modelId,
+					errors: errors.some(Boolean) ? errors : undefined,
+				},
+			);
+		}
+
+		const split =
+			splitTextForRetry(payload, splitTokens) ?? splitIntoSentences(payload);
+		if (!split) return undefined;
+		const values = await translatePieceGroup(
+			split.pieces.map((piece) => piece.text),
+			0,
+		);
+		const joined = joinSplitText(split, values);
+		if (joined.translated === 0) return undefined;
+		if (cacheState.cacheKey && joined.translated === split.pieces.length) {
+			await setCacheEntry(cacheState.cacheKey, { output: joined.text });
+		}
+		return createTranslationResponse(payload, joined.text, promptId, {
+			modelId: options.modelId,
+		});
+	};
+
 	async function* runStreamOnce(
 		ctx: TranslateContext,
 		options: TranslateOptions,
@@ -2138,6 +2680,23 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					!fallbackOptions ||
 					!shouldFallbackOnError(error, effectiveSignal)
 				) {
+					if (splitEligibleError(error, effectiveSignal)) {
+						try {
+							const splitResponse = await runSplitUnary(
+								ctx,
+								options,
+								payload,
+								effectiveSignal,
+								prepared,
+								error,
+							);
+							if (splitResponse) return splitResponse;
+						} catch (splitError) {
+							if (isAbortError(splitError, effectiveSignal)) {
+								throw splitError;
+							}
+						}
+					}
 					throw error;
 				}
 				debugLog("unary/fallback", {
@@ -2147,14 +2706,35 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					bypassedPrimaryQueue: isQueueFallbackBypassError(error),
 					error,
 				});
-				return runFallbackUnary(
-					ctx,
-					options,
-					fallbackOptions,
-					payload,
-					prepared,
-					effectiveSignal,
-				);
+				try {
+					return await runFallbackUnary(
+						ctx,
+						options,
+						fallbackOptions,
+						payload,
+						prepared,
+						effectiveSignal,
+					);
+				} catch (fallbackError) {
+					if (splitEligibleError(fallbackError, effectiveSignal)) {
+						try {
+							const splitResponse = await runSplitUnary(
+								ctx,
+								fallbackOptions,
+								payload,
+								effectiveSignal,
+								undefined,
+								fallbackError,
+							);
+							if (splitResponse) return splitResponse;
+						} catch (splitError) {
+							if (isAbortError(splitError, effectiveSignal)) {
+								throw splitError;
+							}
+						}
+					}
+					throw fallbackError;
+				}
 			}
 		},
 		stream(
@@ -2186,6 +2766,42 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						detectedSrcLang = resolved.srcLang;
 					}
 				}
+
+				const trySplitStream = async (
+					error: unknown,
+					splitOptions: TranslateOptions,
+				): Promise<string | undefined> => {
+					if (typeof payload !== "string") return undefined;
+					if (!splitEligibleError(error, effectiveSignal)) return undefined;
+					const target = tryResolveTarget(
+						splitOptions.modelId,
+						splitOptions.thinkingBudget,
+					);
+					const srcLang =
+						target?.kind === "llm" && detectedSrcLang
+							? detectedSrcLang
+							: splitOptions.srcLang;
+					try {
+						const response = await runSplitUnary(
+							ctx,
+							{ ...splitOptions, srcLang },
+							payload,
+							effectiveSignal,
+							undefined,
+							error,
+						);
+						if (!response) return undefined;
+						const output = Array.isArray(response.output)
+							? response.output[0]
+							: response.output;
+						return typeof output === "string" && output.trim() !== ""
+							? output
+							: undefined;
+					} catch (splitError) {
+						if (isAbortError(splitError, effectiveSignal)) throw splitError;
+						return undefined;
+					}
+				};
 
 				const initialHasFallback = Boolean(resolveFallbackOptions(options));
 				let emitted = false;
@@ -2223,6 +2839,12 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						!fallbackOptions ||
 						!shouldFallbackOnError(error, effectiveSignal)
 					) {
+						const splitContent = await trySplitStream(error, options);
+						if (splitContent !== undefined) {
+							if (emitted) yield { reset: true };
+							yield { content: splitContent };
+							return;
+						}
 						throw error;
 					}
 					debugLog("stream/fallback", {
@@ -2236,15 +2858,32 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 					if (emitted) {
 						yield { reset: true };
 					}
-					yield* runStreamOnce(
-						ctx,
-						fallbackOptions,
-						payload,
-						text,
-						detectedSrcLang,
-						effectiveSignal,
-						false,
-					);
+					try {
+						for await (const chunk of runStreamOnce(
+							ctx,
+							fallbackOptions,
+							payload,
+							text,
+							detectedSrcLang,
+							effectiveSignal,
+							false,
+						)) {
+							if (chunk.content || chunk.reasoning) emitted = true;
+							yield chunk;
+						}
+						return;
+					} catch (fallbackError) {
+						const splitContent = await trySplitStream(
+							fallbackError,
+							fallbackOptions,
+						);
+						if (splitContent !== undefined) {
+							if (emitted) yield { reset: true };
+							yield { content: splitContent };
+							return;
+						}
+						throw fallbackError;
+					}
 				}
 			})();
 		},
