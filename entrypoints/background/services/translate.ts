@@ -2025,6 +2025,13 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 						recordHits: false,
 					});
 		if (cacheState.skip) return undefined;
+		const target = cacheState.target;
+		// Only LLM providers reject content per segment. Traditional services
+		// report transport or size errors that splitting cannot resolve.
+		if (target.kind !== "llm") return undefined;
+		// The model's existing batch token limit is the block size: one retry
+		// piece never exceeds what a normal batch may send.
+		const splitTokens = getQueueConfig(options.modelId).maxTokensPerBatch;
 
 		const budget = { used: 0 };
 		const baseOptions: TranslateOptions = {
@@ -2037,12 +2044,10 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			skipSourceLanguageDetection: true,
 			recordHits: false,
 		};
-		// Traditional services translate each array entry independently, so a
-		// split segment's pieces can stay in one request. An LLM string-input
-		// prompt would join them into one output and must go one by one.
-		const batchPieces =
-			cacheState.target.kind === "traditional" ||
-			compiled.input === "stringArray";
+		// A string-array prompt keeps pieces aligned in one request. A
+		// string-input prompt would join them into one output, so its pieces go
+		// one by one.
+		const batchPieces = compiled.input === "stringArray";
 
 		const requestGroup = async (
 			texts: string[],
@@ -2159,7 +2164,7 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			depth: number,
 		): Promise<string | undefined> => {
 			if (depth >= SPLIT_MAX_DEPTH) return undefined;
-			const split = splitTextForRetry(text);
+			const split = splitTextForRetry(text, splitTokens);
 			if (split) {
 				const values = await translatePieceGroup(
 					split.pieces.map((piece) => piece.text),
@@ -2247,7 +2252,9 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			texts: string[],
 			error?: unknown,
 		): Promise<SplitOutcome> => {
-			const split = splitTextForRetry(texts[index]);
+			const split =
+				splitTextForRetry(texts[index], splitTokens) ??
+				splitIntoSentences(texts[index]);
 			if (!split) {
 				return {
 					values: [undefined],
@@ -2410,7 +2417,8 @@ export const createTranslateService = async (): Promise<TranslateService> => {
 			);
 		}
 
-		const split = splitTextForRetry(payload);
+		const split =
+			splitTextForRetry(payload, splitTokens) ?? splitIntoSentences(payload);
 		if (!split) return undefined;
 		const values = await translatePieceGroup(
 			split.pieces.map((piece) => piece.text),

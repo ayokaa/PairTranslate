@@ -36,6 +36,27 @@ test("splits long English prose at sentence boundaries and reconstructs exactly"
 	expect(result.pieces.some((piece) => piece.text.endsWith("."))).toBe(true);
 });
 
+test("a per-model token budget rescales the piece target", () => {
+	const text = english(80);
+	const byDefault = splitTextForRetry(text);
+	const wide = splitTextForRetry(text, 512);
+	expect(byDefault).toBeDefined();
+	expect(wide).toBeDefined();
+	if (!byDefault || !wide) return;
+
+	expect(wide.pieces.length).toBeLessThan(byDefault.pieces.length);
+	for (const piece of wide.pieces) {
+		expect(piece.text.length).toBeLessThanOrEqual(512 * 4);
+	}
+
+	// 64 tokens (~256 chars) splits text the 200-token default leaves whole.
+	const medium = english(9);
+	expect(medium.length).toBeGreaterThan(64 * 4);
+	expect(medium.length).toBeLessThan(SPLIT_TEXT_TARGET_CHARS);
+	expect(splitTextForRetry(medium)).toBeUndefined();
+	expect(splitTextForRetry(medium, 64)).toBeDefined();
+});
+
 test("never cuts inline placeholders, code, math, links, or URLs", () => {
 	const atom =
 		"Keep [[PT0]] and `code()` and $x + y$ and [the guide](https://example.com/a(b)c) intact. ";

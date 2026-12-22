@@ -14,11 +14,44 @@
  * `[[PTn]]` placeholders, and kept the per-part prompt overhead around 0.6
  * tokens per source character. Smaller targets multiplied requests; larger
  * targets isolated a flagged sentence less often.
+ *
+ * The 800/80/1600 character defaults equal 200/20/400 estimated tokens
+ * (4 characters per token). A model can rescale all three through
+ * `splitTokens`, keeping their ratio fixed.
  */
 
-export const SPLIT_TEXT_TARGET_CHARS = 800;
-export const SPLIT_TEXT_MIN_CHARS = 80;
-export const SPLIT_TEXT_MAX_CHARS = SPLIT_TEXT_TARGET_CHARS * 2;
+export const DEFAULT_SPLIT_TOKENS = 200;
+export const SPLIT_TEXT_TARGET_CHARS = DEFAULT_SPLIT_TOKENS * 4;
+export const SPLIT_TEXT_MIN_CHARS = Math.round(SPLIT_TEXT_TARGET_CHARS * 0.1);
+export const SPLIT_TEXT_MAX_CHARS = SPLIT_TEXT_TARGET_CHARS;
+
+const MIN_PIECE_RATIO = 0.1;
+const CHARS_PER_TOKEN = 4;
+
+export type SplitBudget = {
+	/** Packing target, in characters. */
+	targetChars: number;
+	/** A smaller piece is merged into a neighbour when possible. */
+	minChars: number;
+	/** Packing ceiling, except for atomic protected spans. */
+	maxChars: number;
+};
+
+const resolveSplitBudget = (splitTokens: number): SplitBudget => {
+	const tokens =
+		Number.isFinite(splitTokens) && splitTokens > 0
+			? splitTokens
+			: DEFAULT_SPLIT_TOKENS;
+	const targetChars = Math.max(
+		CHARS_PER_TOKEN,
+		Math.round(tokens * CHARS_PER_TOKEN),
+	);
+	return {
+		targetChars,
+		minChars: Math.max(1, Math.round(targetChars * MIN_PIECE_RATIO)),
+		maxChars: targetChars,
+	};
+};
 
 export type TextPiece = {
 	/** Trimmed source text; whitespace belongs to `separator`. */
@@ -278,13 +311,14 @@ const splitLongRange = (
 	range: Range,
 	spans: readonly Range[],
 	graphemes: ReadonlySet<number>,
+	budget: SplitBudget,
 ): Range[] => {
 	const parts: Range[] = [];
 	let cursor = range.start;
-	while (range.end - cursor > SPLIT_TEXT_MAX_CHARS) {
-		const limit = Math.min(cursor + SPLIT_TEXT_MAX_CHARS, range.end);
+	while (range.end - cursor > budget.maxChars) {
+		const limit = Math.min(cursor + budget.maxChars, range.end);
 		const floor = Math.min(
-			cursor + Math.max(SPLIT_TEXT_MIN_CHARS, SPLIT_TEXT_MAX_CHARS * 0.6),
+			cursor + Math.max(budget.minChars, budget.maxChars * 0.6),
 			limit - 1,
 		);
 		let cut = 0;
@@ -338,6 +372,7 @@ const packUnits = (
 	units: readonly Range[],
 	spans: readonly Range[],
 	graphemes: ReadonlySet<number>,
+	budget: SplitBudget,
 ): Range[] => {
 	const parts: Range[] = [];
 	let current: Range | undefined;
@@ -348,11 +383,11 @@ const packUnits = (
 		}
 	};
 	for (const unit of units) {
-		if (current && unit.end - current.start > SPLIT_TEXT_TARGET_CHARS) {
+		if (current && unit.end - current.start > budget.targetChars) {
 			flush();
 		}
-		if (unit.end - unit.start > SPLIT_TEXT_MAX_CHARS) {
-			parts.push(...splitLongRange(text, unit, spans, graphemes));
+		if (unit.end - unit.start > budget.maxChars) {
+			parts.push(...splitLongRange(text, unit, spans, graphemes, budget));
 		} else if (current) {
 			current.end = unit.end;
 		} else {
@@ -369,6 +404,7 @@ const mergeBelowMin = (
 	parts: Range[],
 	spans: readonly Range[],
 	graphemes: ReadonlySet<number>,
+	budget: SplitBudget,
 ): Range[] => {
 	const merged = parts.slice();
 	for (let index = 0; index < merged.length; ) {
@@ -376,9 +412,7 @@ const mergeBelowMin = (
 		// than the minimum still belongs to its own part.
 		if (merged.length <= 2) break;
 		const part = merged[index];
-		if (
-			text.slice(part.start, part.end).trim().length >= SPLIT_TEXT_MIN_CHARS
-		) {
+		if (text.slice(part.start, part.end).trim().length >= budget.minChars) {
 			index++;
 			continue;
 		}
@@ -387,7 +421,7 @@ const mergeBelowMin = (
 		if (
 			previous &&
 			previous.end - previous.start + (part.end - part.start) <=
-				SPLIT_TEXT_MAX_CHARS &&
+				budget.maxChars &&
 			isLegalCut(previous.end, text.length, spans, graphemes)
 		) {
 			previous.end = part.end;
@@ -397,7 +431,7 @@ const mergeBelowMin = (
 		}
 		if (
 			next &&
-			part.end - part.start + (next.end - next.start) <= SPLIT_TEXT_MAX_CHARS
+			part.end - part.start + (next.end - next.start) <= budget.maxChars
 		) {
 			next.start = part.start;
 			merged.splice(index, 1);
@@ -443,16 +477,19 @@ const toSplitResult = (
  */
 export const splitTextForRetry = (
 	text: string,
+	splitTokens: number = DEFAULT_SPLIT_TOKENS,
 ): SplitTextResult | undefined => {
-	if (text.length <= SPLIT_TEXT_TARGET_CHARS) return undefined;
+	const budget = resolveSplitBudget(splitTokens);
+	if (text.length <= budget.targetChars) return undefined;
 	const spans = collectProtectedRanges(text);
 	const graphemes = createGraphemeStarts(text);
 	const units = sentenceUnits(text, spans, graphemes);
 	const packed = mergeBelowMin(
 		text,
-		packUnits(text, units, spans, graphemes),
+		packUnits(text, units, spans, graphemes, budget),
 		spans,
 		graphemes,
+		budget,
 	);
 	return toSplitResult(text, packed);
 };

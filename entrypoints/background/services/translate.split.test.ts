@@ -282,6 +282,52 @@ test("a rejected sentence inside a long segment is isolated and the rest transla
 	expect(translated).not.toBe(segment);
 });
 
+test("a model's batch token limit controls retry pieces", async () => {
+	activeSettings = makeSettings();
+	const service = activeSettings.services[SERVICE_ID];
+	if (service.type !== "llm") throw new Error("expected an LLM service");
+	service.models[PRIMARY_MODEL_ID].queue = { maxTokensPerBatch: 64 };
+	chatHandler = async (request) => {
+		const texts = batchTexts(request);
+		if (texts.some((text) => text.includes("REJECT"))) {
+			throw contentRejection();
+		}
+		return {
+			output: translatedBatch(texts),
+			content: translatedBatch(texts),
+			usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+		};
+	};
+
+	const sentences = Array.from({ length: 10 }, (_, index) =>
+		index === 4
+			? "This sentence has REJECT inside."
+			: `Sentence ${index} is short and neutral.`,
+	);
+	const segment = sentences.join(" ");
+	// Above the model's 256-character budget, below the 800-character default.
+	expect(segment.length).toBeGreaterThan(64 * 4);
+	expect(segment.length).toBeLessThan(800);
+
+	const { unary } = await createTranslateService();
+	const response = await unary(
+		ctx,
+		{
+			modelId: PRIMARY_MODEL_ID,
+			promptId: PROMPT_ID.batchTranslate,
+			srcLang: SRC,
+			dstLang: DST,
+		},
+		[segment],
+	);
+
+	const translated = response.output[0] as string;
+	expect(translated).toContain("[译]Sentence 0");
+	expect(translated).toContain("REJECT");
+	expect(translated).not.toBe(segment);
+	expect(response.errors).toBeUndefined();
+});
+
 test("a successful batch is never split and pays no extra request", async () => {
 	const calls: string[][] = [];
 	chatHandler = async (request) => {
