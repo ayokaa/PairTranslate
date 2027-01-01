@@ -436,40 +436,11 @@ test("rate limits are not split", async () => {
 	expect(calls).toBe(1);
 });
 
-test("a configured fallback still takes precedence over splitting", async () => {
+test("a 400 content rejection stays on primary and splits instead of switching to fallback", async () => {
 	const models: string[] = [];
 	chatHandler = async (request) => {
 		const texts = batchTexts(request);
 		models.push(request.model);
-		if (request.model === "primary-model") throw contentRejection();
-		return {
-			output: translatedBatch(texts, "[备]"),
-			content: translatedBatch(texts, "[备]"),
-			usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
-		};
-	};
-	const { unary } = await createTranslateService();
-	const response = await unary(
-		ctx,
-		{
-			modelId: PRIMARY_MODEL_ID,
-			fallback: { modelId: FALLBACK_MODEL_ID },
-			promptId: PROMPT_ID.batchTranslate,
-			srcLang: SRC,
-			dstLang: DST,
-		},
-		["First paragraph.", "Second paragraph."],
-	);
-	expect(response.output).toEqual([
-		"[备]First paragraph.",
-		"[备]Second paragraph.",
-	]);
-	expect(models).toEqual(["primary-model", "fallback-model"]);
-});
-
-test("when the fallback is rejected too, the fallback model is split", async () => {
-	chatHandler = async (request) => {
-		const texts = batchTexts(request);
 		if (texts.some((text) => text.includes("REJECT"))) {
 			throw contentRejection();
 		}
@@ -495,12 +466,261 @@ test("when the fallback is rejected too, the fallback model is split", async () 
 		["Alpha paragraph.", "Beta mentions REJECT.", "Gamma paragraph."],
 	);
 	expect(response.output).toEqual([
-		"[备]Alpha paragraph.",
+		"[主]Alpha paragraph.",
 		"",
-		"[备]Gamma paragraph.",
+		"[主]Gamma paragraph.",
 	]);
-	expect(response.modelId).toBe(FALLBACK_MODEL_ID);
+	expect(response.modelId).toBe(PRIMARY_MODEL_ID);
 	expect(response.errors?.[1]).toBeTruthy();
+	expect(models.every((model) => model === "primary-model")).toBe(true);
+});
+
+test("channel failures still fall back, and a 400 rejection in a fallback sub-batch splits without failing sibling segments", async () => {
+	activeSettings = makeSettings();
+	const service = activeSettings.services[SERVICE_ID];
+	if (service.type !== "llm") throw new Error("expected an LLM service");
+	service.models[PRIMARY_MODEL_ID].queue = {
+		maxBatchSize: 100,
+		maxTokensPerBatch: 8192,
+	};
+	service.models[FALLBACK_MODEL_ID].queue = {
+		maxBatchSize: 3,
+		maxTokensPerBatch: 2048,
+	};
+
+	const models: string[] = [];
+	chatHandler = async (request) => {
+		const texts = batchTexts(request);
+		models.push(request.model);
+		if (request.model === "primary-model") {
+			throw new LLMError(LLMErrorType.RATE_LIMIT_ERROR, "429", "openai");
+		}
+		if (texts.some((text) => text.includes("REJECT"))) {
+			throw contentRejection();
+		}
+		return {
+			output: translatedBatch(texts, "[备]"),
+			content: translatedBatch(texts, "[备]"),
+			usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+		};
+	};
+	const { unary } = await createTranslateService();
+	const response = await unary(
+		ctx,
+		{
+			modelId: PRIMARY_MODEL_ID,
+			fallback: { modelId: FALLBACK_MODEL_ID },
+			promptId: PROMPT_ID.batchTranslate,
+			thinCache: true,
+			srcLang: SRC,
+			dstLang: DST,
+		},
+		[
+			"Sub1 first paragraph.",
+			"Sub1 second paragraph.",
+			"Sub1 third paragraph.",
+			"Sub2 alpha paragraph.",
+			"Sub2 neutral intro. Sub2 sentence with REJECT inside. Sub2 closing thought.",
+			"Sub2 gamma paragraph.",
+		],
+	);
+	expect(response.modelId).toBe(FALLBACK_MODEL_ID);
+	expect(response.errors).toBeUndefined();
+	expect(response.output[0]).toBe("[备]Sub1 first paragraph.");
+	expect(response.output[3]).toBe("[备]Sub2 alpha paragraph.");
+	expect(response.output[4]).toContain("[备]Sub2 neutral intro.");
+	expect(response.output[4]).toContain("Sub2 sentence with REJECT inside.");
+	expect(response.output[4]).toContain("[备]Sub2 closing thought.");
+	expect(response.output[5]).toBe("[备]Sub2 gamma paragraph.");
+	expect(models[0]).toBe("primary-model");
+	expect(models.slice(1).every((model) => model === "fallback-model")).toBe(
+		true,
+	);
+});
+
+test("partial thin-cache hits do not suppress split recovery on an empty 200 refusal", async () => {
+	chatHandler = async (request) => {
+		const texts = batchTexts(request);
+		if (texts.some((text) => text.includes("REJECT"))) {
+			return { output: "", content: "" };
+		}
+		return {
+			output: translatedBatch(texts),
+			content: translatedBatch(texts),
+			usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+		};
+	};
+	const { unary } = await createTranslateService();
+	const options = {
+		modelId: PRIMARY_MODEL_ID,
+		promptId: PROMPT_ID.batchTranslate,
+		thinCache: true,
+		srcLang: SRC,
+		dstLang: DST,
+	};
+	// Warm thinCache with two repeated UI counters (like Substack Likes/Restacks).
+	await unary(ctx, options, ["415 Likes", "78 Restacks"]);
+
+	const response = await unary(ctx, options, [
+		"Alpha paragraph.",
+		"Beta opening sentence. Beta REJECT sentence. Beta closing sentence.",
+		"415 Likes",
+		"78 Restacks",
+		"Gamma paragraph.",
+	]);
+	expect(response.errors).toBeUndefined();
+	expect(response.output[0]).toBe("[译]Alpha paragraph.");
+	expect(response.output[1]).toContain("[译]Beta opening sentence.");
+	expect(response.output[1]).toContain("Beta REJECT sentence.");
+	expect(response.output[1]).toContain("[译]Beta closing sentence.");
+	expect(response.output[2]).toBe("[译]415 Likes");
+	expect(response.output[3]).toBe("[译]78 Restacks");
+	expect(response.output[4]).toBe("[译]Gamma paragraph.");
+});
+
+test("large skewed batches with high token limits still isolate the rejected sentence", async () => {
+	activeSettings = makeSettings();
+	const service = activeSettings.services[SERVICE_ID];
+	if (service.type !== "llm") throw new Error("expected an LLM service");
+	service.models[PRIMARY_MODEL_ID].queue = {
+		maxBatchSize: 100,
+		maxTokensPerBatch: 8192,
+	};
+
+	chatHandler = async (request) => {
+		const texts = batchTexts(request);
+		if (texts.some((text) => text.includes("REJECT"))) {
+			throw contentRejection();
+		}
+		return {
+			output: translatedBatch(texts),
+			content: translatedBatch(texts),
+			usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+		};
+	};
+	const { unary } = await createTranslateService();
+	// 3 long paragraphs plus 32 short paragraphs where the flagged sentence sits
+	// deep in the short-paragraph tail (beyond the legacy depth-4 ceiling).
+	const longIntro = Array.from(
+		{ length: 3 },
+		(_, idx) =>
+			`Long paragraph ${idx}. ${"Neutral prose detail. ".repeat(45).trim()}`,
+	);
+	const shortTail = Array.from({ length: 32 }, (_, idx) =>
+		idx === 23
+			? "Before sentence. Sensitive REJECT phrase. After sentence."
+			: `Short comment ${idx}.`,
+	);
+	const payload = [...longIntro, ...shortTail];
+
+	const response = await unary(
+		ctx,
+		{
+			modelId: PRIMARY_MODEL_ID,
+			fallback: { modelId: FALLBACK_MODEL_ID },
+			promptId: PROMPT_ID.batchTranslate,
+			thinCache: true,
+			srcLang: SRC,
+			dstLang: DST,
+		},
+		payload,
+	);
+
+	expect(response.modelId).toBe(PRIMARY_MODEL_ID);
+	expect(response.errors).toBeUndefined();
+	for (let index = 0; index < payload.length; index++) {
+		if (index === 3 + 23) {
+			expect(response.output[index]).toContain("[译]Before sentence.");
+			expect(response.output[index]).toContain("Sensitive REJECT phrase.");
+			expect(response.output[index]).toContain("[译]After sentence.");
+		} else {
+			expect(response.output[index]).toBe(`[译]${payload[index]}`);
+		}
+	}
+});
+
+test("non-400 provider moderation messages split on primary without falling back", async () => {
+	const models: string[] = [];
+	const messages = [
+		"Content Exists Risk",
+		"Input data may contain inappropriate content",
+		"input_sensitive",
+		"系统检测到输入或生成内容可能包含不安全或敏感内容",
+	];
+	for (const message of messages) {
+		models.length = 0;
+		chatHandler = async (request) => {
+			const texts = batchTexts(request);
+			models.push(request.model);
+			if (texts.some((text) => text.includes("REJECT"))) {
+				throw new LLMError(LLMErrorType.API_ERROR, message, "openai");
+			}
+			return {
+				output: translatedBatch(texts),
+				content: translatedBatch(texts),
+				usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+			};
+		};
+		const { unary } = await createTranslateService();
+		const response = await unary(
+			ctx,
+			{
+				modelId: PRIMARY_MODEL_ID,
+				fallback: { modelId: FALLBACK_MODEL_ID },
+				promptId: PROMPT_ID.batchTranslate,
+				srcLang: SRC,
+				dstLang: DST,
+			},
+			["Clean first.", "Contains REJECT.", "Clean last."],
+		);
+		expect(response.output).toEqual([
+			"[译]Clean first.",
+			"",
+			"[译]Clean last.",
+		]);
+		expect(response.errors?.[1]).toBeTruthy();
+		expect(models.every((model) => model === "primary-model")).toBe(true);
+	}
+});
+
+test("gateway connection refusals and account blocks still fall back instead of splitting primary", async () => {
+	for (const message of [
+		"upstream connect error: connection refused",
+		"Your account has been blocked",
+	]) {
+		cacheEntries.clear();
+		const models: string[] = [];
+		chatHandler = async (request) => {
+			const texts = batchTexts(request);
+			models.push(request.model);
+			if (request.model === "primary-model") {
+				throw new LLMError(LLMErrorType.API_ERROR, message, "openai");
+			}
+			return {
+				output: translatedBatch(texts, "[备]"),
+				content: translatedBatch(texts, "[备]"),
+				usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+			};
+		};
+		const { unary } = await createTranslateService();
+		const response = await unary(
+			ctx,
+			{
+				modelId: PRIMARY_MODEL_ID,
+				fallback: { modelId: FALLBACK_MODEL_ID },
+				promptId: PROMPT_ID.batchTranslate,
+				srcLang: SRC,
+				dstLang: DST,
+			},
+			["First paragraph.", "Second paragraph."],
+		);
+		expect(response.modelId).toBe(FALLBACK_MODEL_ID);
+		expect(response.output).toEqual([
+			"[备]First paragraph.",
+			"[备]Second paragraph.",
+		]);
+		expect(models).toEqual(["primary-model", "fallback-model"]);
+	}
 });
 
 test("a partially recovered thin-cache batch is served from cache next time", async () => {
@@ -576,13 +796,15 @@ test("empty batch output from a 200 refusal is retried by splitting", async () =
 	expect(response.errors?.[1]).toBeTruthy();
 });
 
-test("a rejected streamed text is split through unary recovery", async () => {
+test("a rejected streamed text splits on primary without invoking fallback", async () => {
+	const models: string[] = [];
 	const segment = Array.from({ length: 16 }, (_, index) =>
 		index === 6
 			? "This sentence mentions REJECT and stays in the source."
 			: `Sentence ${index} contains a neutral fact about the topic.`,
 	).join(" ");
 	streamHandler = async function* (request) {
+		models.push(request.model);
 		if (lastUserMessage(request).includes("REJECT")) {
 			throw contentRejection();
 		}
@@ -590,6 +812,7 @@ test("a rejected streamed text is split through unary recovery", async () => {
 		return { usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } };
 	};
 	chatHandler = async (request) => {
+		models.push(request.model);
 		const content = lastUserMessage(request);
 		if (content.includes("REJECT")) throw contentRejection();
 		return {
@@ -604,6 +827,7 @@ test("a rejected streamed text is split through unary recovery", async () => {
 		ctx,
 		{
 			modelId: PRIMARY_MODEL_ID,
+			fallback: { modelId: FALLBACK_MODEL_ID },
 			promptId: PROMPT_ID.translate,
 			srcLang: SRC,
 			dstLang: DST,
@@ -616,6 +840,7 @@ test("a rejected streamed text is split through unary recovery", async () => {
 	expect(chunks.some((chunk) => chunk.reset)).toBe(false);
 	expect(content).toContain("[译]");
 	expect(content).toContain("This sentence mentions REJECT");
+	expect(models.every((model) => model === "primary-model")).toBe(true);
 });
 
 test("non-policy validation errors still split, but keep the model's error for the rejected segment", async () => {

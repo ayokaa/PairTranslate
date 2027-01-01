@@ -1,4 +1,8 @@
-import { isRateLimitError, TranslateErrorType } from "~/utils/errors";
+import {
+	isContentRejectionError,
+	isRateLimitError,
+	TranslateErrorType,
+} from "~/utils/errors";
 import { createTokenBucket } from "~/utils/flow-control/token-bucket";
 import type { StreamChunk } from "~/utils/llm";
 import type { TranslateQueueStatus } from "~/utils/types";
@@ -52,6 +56,7 @@ const isAbortError = (error: unknown): boolean =>
 export const isChannelFailureError = (error: unknown): boolean => {
 	if (isAbortError(error)) return false;
 	if (typeof error !== "object" || error === null) return false;
+	if (isContentRejectionError(error)) return false;
 	const type = (error as { type?: unknown }).type;
 	return (
 		type === TranslateErrorType.QUOTA_EXCEEDED ||

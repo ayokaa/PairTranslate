@@ -497,6 +497,66 @@ test("localized validation errors do not degrade the primary queue or eject queu
 	expect(queue.status().fallbackDegraded).toBeUndefined();
 });
 
+test("content-moderation API errors do not degrade the primary queue or eject queued fallback tasks", async () => {
+	const queue = createModelQueue(
+		"model",
+		{ requestConcurrency: 1, tokensPerMinute: 1000 },
+		() => {},
+	);
+	const firstGate = Promise.withResolvers<UnaryResult<string>>();
+	const first = queue.enqueueUnary(() => firstGate.promise, 10, undefined, {
+		hasFallback: true,
+	});
+	const second = queue.enqueueUnary(
+		async () => unaryResult("second-ok"),
+		10,
+		undefined,
+		{ hasFallback: true },
+	);
+
+	firstGate.reject({
+		type: TranslateErrorType.API_ERROR,
+		message: "input_sensitive: content rejected",
+	});
+	await expect(first).rejects.toMatchObject({
+		type: TranslateErrorType.API_ERROR,
+	});
+	expect(await second).toBe("second-ok");
+	expect(queue.status().fallbackDegraded).toBeUndefined();
+});
+
+test("connection refused and account blocked API errors still degrade the primary queue", async () => {
+	for (const message of [
+		"upstream connect error: connection refused",
+		"Your account has been blocked",
+	]) {
+		const queue = createModelQueue(
+			"model",
+			{ requestConcurrency: 1, tokensPerMinute: 1000 },
+			() => {},
+		);
+		const firstGate = Promise.withResolvers<UnaryResult<string>>();
+		const first = queue.enqueueUnary(() => firstGate.promise, 10, undefined, {
+			hasFallback: true,
+		});
+		const second = queue
+			.enqueueUnary(async () => unaryResult("never"), 10, undefined, {
+				hasFallback: true,
+			})
+			.catch((error) => error);
+
+		firstGate.reject({
+			type: TranslateErrorType.API_ERROR,
+			message,
+		});
+		await expect(first).rejects.toMatchObject({
+			type: TranslateErrorType.API_ERROR,
+		});
+		expect(isQueueFallbackBypassError(await second)).toBe(true);
+		expect(queue.status().fallbackDegraded).toBe(true);
+	}
+});
+
 test("lowering tokensPerMinute re-clamps queued head so smaller tasks are not starved", async () => {
 	const queue = createModelQueue(
 		"model",
