@@ -683,6 +683,46 @@ test("non-400 provider moderation messages split on primary without falling back
 	}
 });
 
+test("gateway connection refusals and account blocks still fall back instead of splitting primary", async () => {
+	for (const message of [
+		"upstream connect error: connection refused",
+		"Your account has been blocked",
+	]) {
+		cacheEntries.clear();
+		const models: string[] = [];
+		chatHandler = async (request) => {
+			const texts = batchTexts(request);
+			models.push(request.model);
+			if (request.model === "primary-model") {
+				throw new LLMError(LLMErrorType.API_ERROR, message, "openai");
+			}
+			return {
+				output: translatedBatch(texts, "[备]"),
+				content: translatedBatch(texts, "[备]"),
+				usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+			};
+		};
+		const { unary } = await createTranslateService();
+		const response = await unary(
+			ctx,
+			{
+				modelId: PRIMARY_MODEL_ID,
+				fallback: { modelId: FALLBACK_MODEL_ID },
+				promptId: PROMPT_ID.batchTranslate,
+				srcLang: SRC,
+				dstLang: DST,
+			},
+			["First paragraph.", "Second paragraph."],
+		);
+		expect(response.modelId).toBe(FALLBACK_MODEL_ID);
+		expect(response.output).toEqual([
+			"[备]First paragraph.",
+			"[备]Second paragraph.",
+		]);
+		expect(models).toEqual(["primary-model", "fallback-model"]);
+	}
+});
+
 test("a partially recovered thin-cache batch is served from cache next time", async () => {
 	let calls = 0;
 	chatHandler = async (request) => {

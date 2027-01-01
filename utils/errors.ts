@@ -52,12 +52,21 @@ export const isRateLimitError = (error: unknown): boolean =>
 	(error as { type?: unknown }).type === TranslateErrorType.QUOTA_EXCEEDED;
 
 /**
+ * Transport, gateway, and account-level failures that must remain channel
+ * errors even if their wording contains generic words like "refused" or
+ * "blocked".
+ */
+const NON_CONTENT_API_ERROR_PATTERN =
+	/connection\s+refused|econnrefused|connect\s+error|upstream\s+connect|bad\s+gateway|service\s+unavailable|\b(?:account|user|organization|org|tenant|billing|subscription|api[_ -]?key|ip|region|country|access)\b.{0,40}\b(?:blocked|suspended|banned|disabled|restricted|revoked|flagged|refused|prohibited|denied)\b|\b(?:blocked|suspended|banned|disabled|restricted|revoked|denied)\b.{0,40}\b(?:account|user|organization|org|tenant|api[_ -]?key|ip|region|country|access)\b/i;
+
+/**
  * Provider policy messages are the only signal that survives error conversion
  * when a content-moderation rejection arrives with a non-400 status (e.g.
- * 403/422/451/500 mapped to API_ERROR).
+ * 403/422/451/500 mapped to API_ERROR). Generic transport/account terms such
+ * as bare "refused" or "blocked" are excluded so outages still fall back.
  */
 const CONTENT_REJECTION_PATTERN =
-	/content[_ -]?(?:policy|filter)|content_policy_violation|data_inspection_failed|exists risk|high risk|inappropriate|sensitive|safety|moderat|flagged|prohibit|refus|blocked|敏感|内容审核|审核不通过|违规|违禁|不安全|高风险/i;
+	/content[_ -]?(?:policy|filter|violation|blocked|refus)|content_policy_violation|data_inspection_failed|exists risk|high risk|inappropriate|input_sensitive|output_sensitive|sensitive[_ -]?(?:content|word|text|info|topic|material)|safety|moderat|flagged|prohibited[_ -]?content|block[_ -]?reason|refusal|blocked\s+by\s+(?:safety|policy|filter|moderat|content)|敏感|内容审核|审核不通过|违规|违禁|不安全|高风险/i;
 
 /**
  * Whether an error is an API_ERROR whose message or code reports a content
@@ -69,12 +78,10 @@ export const isContentRejectionError = (error: unknown): boolean => {
 		: isLLMError(error)
 			? convertFromLLMError(error)
 			: convertGenericError(error);
-	return (
-		translated.type === TranslateErrorType.API_ERROR &&
-		CONTENT_REJECTION_PATTERN.test(
-			`${translated.message} ${translated.code ?? ""}`,
-		)
-	);
+	if (translated.type !== TranslateErrorType.API_ERROR) return false;
+	const text = `${translated.message} ${translated.code ?? ""}`;
+	if (NON_CONTENT_API_ERROR_PATTERN.test(text)) return false;
+	return CONTENT_REJECTION_PATTERN.test(text);
 };
 
 // Helper function to extract meaningful error message from any error object
