@@ -51,6 +51,32 @@ export const isRateLimitError = (error: unknown): boolean =>
 	error !== null &&
 	(error as { type?: unknown }).type === TranslateErrorType.QUOTA_EXCEEDED;
 
+/**
+ * Provider policy messages are the only signal that survives error conversion
+ * when a content-moderation rejection arrives with a non-400 status (e.g.
+ * 403/422/451/500 mapped to API_ERROR).
+ */
+const CONTENT_REJECTION_PATTERN =
+	/content[_ -]?(?:policy|filter)|content_policy_violation|data_inspection_failed|exists risk|high risk|inappropriate|sensitive|safety|moderat|flagged|prohibit|refus|blocked|敏感|内容审核|审核不通过|违规|违禁|不安全|高风险/i;
+
+/**
+ * Whether an error is an API_ERROR whose message or code reports a content
+ * moderation/safety rejection rather than a channel outage.
+ */
+export const isContentRejectionError = (error: unknown): boolean => {
+	const translated: TranslateError = isTranslateError(error)
+		? error
+		: isLLMError(error)
+			? convertFromLLMError(error)
+			: convertGenericError(error);
+	return (
+		translated.type === TranslateErrorType.API_ERROR &&
+		CONTENT_REJECTION_PATTERN.test(
+			`${translated.message} ${translated.code ?? ""}`,
+		)
+	);
+};
+
 // Helper function to extract meaningful error message from any error object
 const extractMeaningfulMessage = (error: unknown, fallback: string): string => {
 	if (!error) return fallback;
